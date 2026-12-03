@@ -22,12 +22,15 @@ class SupabaseGateway implements CatalogGateway
         return (string) config('whatsapp.supabase.service_key');
     }
 
+    private function headers(): array
+    {
+        return ['apikey' => $this->key(), 'Authorization' => 'Bearer '.$this->key()];
+    }
+
     private function rest(string $path, array $query = []): array
     {
-        $response = Http::withHeaders([
-            'apikey' => $this->key(),
-            'Authorization' => 'Bearer '.$this->key(),
-        ])->timeout(8)->get($this->base().'/rest/v1/'.$path, $query);
+        $response = Http::withHeaders($this->headers())->timeout(8)
+            ->get($this->base().'/rest/v1/'.$path, $query);
 
         if ($response->failed()) {
             Log::warning('whatsapp.supabase_read_failed', ['path' => $path, 'status' => $response->status()]);
@@ -36,6 +39,22 @@ class SupabaseGateway implements CatalogGateway
         }
 
         return (array) $response->json();
+    }
+
+    private function rpc(string $name, array $args): array
+    {
+        $response = Http::withHeaders($this->headers())->timeout(10)
+            ->post($this->base().'/rest/v1/rpc/'.$name, $args);
+
+        if ($response->failed()) {
+            Log::warning('whatsapp.rpc_failed', ['rpc' => $name, 'status' => $response->status()]);
+
+            return [];
+        }
+
+        $json = $response->json();
+
+        return is_array($json) ? $json : [];
     }
 
     public function stores(): array
@@ -73,22 +92,23 @@ class SupabaseGateway implements CatalogGateway
         ], $rows);
     }
 
-    public function customerFor(string $waId): ?array
+    public function linkedUser(string $waId): ?array
     {
-        $phone = ltrim($waId, '+');
-
-        $rows = $this->rest('users', [
-            'select' => 'id,phone_number',
-            'phone_number' => 'ilike.%'.$phone,
+        $rows = $this->rest('whatsapp_links', [
+            'select' => 'user_id,verified_at',
+            'wa_id' => 'eq.'.$waId,
             'limit' => 1,
         ]);
 
-        if (empty($rows)) {
+        if (empty($rows) || empty($rows[0]['verified_at'])) {
             return null;
         }
 
-        $userId = (string) $rows[0]['id'];
+        return $this->customerFor((string) $rows[0]['user_id']);
+    }
 
+    public function customerFor(string $userId): ?array
+    {
         $addresses = $this->rest('addresses', [
             'select' => 'id,is_default',
             'user_id' => 'eq.'.$userId,
@@ -100,19 +120,32 @@ class SupabaseGateway implements CatalogGateway
         return [
             'user_id' => $userId,
             'address_id' => $addresses[0]['id'] ?? null,
-            'wallet_balance' => 0.0,
         ];
     }
 
-    public function createPaymentLink(string $waId, string $restaurantId, array $items, string $addressId): ?string
+    public function redeemCode(string $waId, string $code): array
     {
-        $customer = $this->customerFor($waId);
-        if (! $customer || ! $customer['user_id']) {
-            return null;
+        $result = $this->rpc('redeem_whatsapp_link_code', [
+            'p_wa_id' => $waId,
+            'p_code' => $code,
+        ]);
+
+        if (($result['ok'] ?? false) !== true) {
+            return ['ok' => false, 'remaining' => $result['remaining'] ?? null];
         }
 
+        $userId = (string) ($result['user_id'] ?? '');
+
+        return [
+            'ok' => true,
+            'user' => $this->customerFor($userId) ?? ['user_id' => $userId, 'address_id' => null],
+        ];
+    }
+
+    public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
+    {
         $payload = [
-            'user_id' => $customer['user_id'],
+            'user_id' => $userId,
             'restaurant_id' => $restaurantId,
             'delivery_address_id' => $addressId,
             'payment_method' => 'card',
@@ -124,14 +157,12 @@ class SupabaseGateway implements CatalogGateway
                 'price' => $i['price'],
                 'vendor_price' => $i['vendor_price'] ?? $i['price'],
             ], $items),
-            'metadata' => ['source' => 'whatsapp', 'wa_id' => $waId],
+            'metadata' => ['source' => 'whatsapp'],
         ];
 
         try {
-            $response = Http::withHeaders([
-                'apikey' => $this->key(),
-                'Authorization' => 'Bearer '.$this->key(),
-            ])->timeout(20)->post($this->base().'/functions/v1/init-payment', $payload);
+            $response = Http::withHeaders($this->headers())->timeout(20)
+                ->post($this->base().'/functions/v1/init-payment', $payload);
 
             if ($response->failed()) {
                 Log::warning('whatsapp.init_payment_failed', [
@@ -142,9 +173,7 @@ class SupabaseGateway implements CatalogGateway
                 return null;
             }
 
-            return $response->json('authorization_url')
-                ?? $response->json('data.authorization_url')
-                ?? null;
+            return $response->json('authorization_url') ?? $response->json('data.authorization_url');
         } catch (\Throwable $e) {
             Log::warning('whatsapp.init_payment_threw', ['error' => $e->getMessage()]);
 

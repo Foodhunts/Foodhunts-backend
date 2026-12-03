@@ -7,7 +7,11 @@ namespace App\Services\WhatsApp;
  * effects itself — it returns the messages to send and the next state, so the
  * job can be retried and the whole thing is unit-testable.
  *
- * States: new -> stores -> menu -> confirm -> paying -> done
+ * Nothing happens before identity: an unlinked number is asked for the 6-digit
+ * code shown in the FoodHunts app. Phone numbers get recycled, so matching on
+ * the number alone would hand a stranger someone else's wallet and history.
+ *
+ * States: link -> new -> stores -> menu -> confirm -> done
  */
 class ConversationEngine
 {
@@ -18,38 +22,33 @@ class ConversationEngine
     }
 
     /**
-     * @param  array{state?:string,restaurant_id?:?string,store_name?:?string,cart?:array,address_id?:?string,user_id?:?string}  $session
      * @return array{state:string,cart:array,messages:array<int,array<string,mixed>>,session:array}
      */
     public function handle(array $session, string $waId, string $input): array
     {
+        $text = trim(mb_strtolower($input));
+
+        if (in_array($text, ['reset', 'start'], true)) {
+            $session = ['state' => 'new', 'cart' => []];
+        }
+
+        // ── Identity gate ───────────────────────────────────────────────
+        if (empty($session['user_id'])) {
+            return $this->linkStep($session, $waId, $text);
+        }
+
         $state = $session['state'] ?? 'new';
         $cart = $session['cart'] ?? [];
-        $text = trim(mb_strtolower($input));
         $messages = [];
 
-        if (in_array($text, ['reset', 'start', 'hi', 'hello', 'menu'], true) && $state !== 'new') {
+        if ($text === 'menu') {
             $state = 'new';
             $cart = [];
         }
 
         switch ($state) {
             case 'new':
-                $stores = $this->catalog->stores();
-                if (empty($stores)) {
-                    $messages[] = ['type' => 'text', 'body' => 'No kitchens are open right now. Please try again shortly.'];
-
-                    return $this->result('new', $cart, $messages, $session);
-                }
-
-                $lines = ["What are you eating today? Reply with a number:"];
-                $page = array_slice($stores, 0, max(1, $this->storesPerPage));
-                foreach ($page as $i => $store) {
-                    $lines[] = ($i + 1).'. '.$store['name'].($store['city'] ? ' — '.$store['city'] : '');
-                }
-                $messages[] = ['type' => 'text', 'body' => implode("\n", $lines)];
-
-                return $this->result('stores', $cart, $messages, $session, ['store_options' => $page]);
+                return $this->showStores($session, $cart, $messages);
 
             case 'stores':
                 $options = $session['store_options'] ?? [];
@@ -83,13 +82,13 @@ class ConversationEngine
 
             case 'menu':
                 if ($text === 'done') {
-                    return $this->beginCheckout($session, $waId, $cart, $messages);
+                    return $this->beginCheckout($session, $cart, $messages);
                 }
 
                 if (! preg_match('/^(\d+)\s*(?:x|\*)?\s*(\d+)?$/', $text, $m)) {
                     $messages[] = ['type' => 'text', 'body' => 'Send "<item number> <quantity>", or "done" to check out.'];
 
-                    return $this->result('menu', $cart, $messages, $session);
+                    return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
                 }
 
                 $menu = $session['menu_options'] ?? [];
@@ -98,19 +97,18 @@ class ConversationEngine
                 if (! isset($menu[$index])) {
                     $messages[] = ['type' => 'text', 'body' => 'That item number is not on the list.'];
 
-                    return $this->result('menu', $cart, $messages, $session);
+                    return $this->result('menu', $cart, $messages, $session, ['menu_options' => $menu]);
                 }
 
                 $item = $menu[$index];
                 $merged = false;
-                foreach ($cart as $index => $line) {
+                foreach ($cart as $i => $line) {
                     if ($line['menu_item_id'] === $item['id']) {
-                        $cart[$index]['quantity'] += $qty;
+                        $cart[$i]['quantity'] += $qty;
                         $merged = true;
                         break;
                     }
                 }
-
                 if (! $merged) {
                     $cart[] = [
                         'menu_item_id' => $item['id'],
@@ -122,11 +120,11 @@ class ConversationEngine
 
                 $messages[] = ['type' => 'text', 'body' => $this->cartSummary($cart)."\n\nSend another item, or \"done\" to check out."];
 
-                return $this->result('menu', $cart, $messages, $session);
+                return $this->result('menu', $cart, $messages, $session, ['menu_options' => $menu]);
 
             case 'confirm':
                 if (in_array($text, ['yes', 'y', 'confirm'], true)) {
-                    return $this->beginCheckout($session, $waId, $cart, $messages);
+                    return $this->beginCheckout($session, $cart, $messages);
                 }
 
                 $messages[] = ['type' => 'text', 'body' => 'Send "yes" to continue, or "reset" to start over.'];
@@ -140,7 +138,57 @@ class ConversationEngine
         }
     }
 
-    private function beginCheckout(array $session, string $waId, array $cart, array &$messages): array
+    private function linkStep(array $session, string $waId, string $text): array
+    {
+        if (preg_match('/^\d{6}$/', $text)) {
+            $result = $this->catalog->redeemCode($waId, $text);
+
+            if ($result['ok'] ?? false) {
+                $user = $result['user'] ?? [];
+                $messages = [['type' => 'text', 'body' => 'Linked. Let\'s get you fed.']];
+
+                return $this->showStores(
+                    array_merge($session, ['user_id' => $user['user_id'] ?? null, 'address_id' => $user['address_id'] ?? null]),
+                    [],
+                    $messages,
+                );
+            }
+
+            $remaining = $result['remaining'] ?? null;
+            $body = 'That code is not valid or has expired.';
+            if (is_int($remaining)) {
+                $body .= ' '.$remaining.' attempt'.($remaining === 1 ? '' : 's').' left.';
+            }
+
+            return $this->result('link', [], [['type' => 'text', 'body' => $body]], $session);
+        }
+
+        return $this->result('link', [], [[
+            'type' => 'text',
+            'body' => "Welcome to FoodHunts. To connect this WhatsApp number to your account, open the FoodHunts app, go to Profile → Connect WhatsApp, and reply here with the 6-digit code.\n\nAlready linked? Send \"menu\".",
+        ]], $session);
+    }
+
+    private function showStores(array $session, array $cart, array $messages): array
+    {
+        $stores = $this->catalog->stores();
+        if (empty($stores)) {
+            $messages[] = ['type' => 'text', 'body' => 'No kitchens are open right now. Please try again shortly.'];
+
+            return $this->result('new', $cart, $messages, $session);
+        }
+
+        $page = array_slice($stores, 0, max(1, $this->storesPerPage));
+        $lines = ['What are you eating today? Reply with a number:'];
+        foreach ($page as $i => $store) {
+            $lines[] = ($i + 1).'. '.$store['name'].($store['city'] ? ' — '.$store['city'] : '');
+        }
+        $messages[] = ['type' => 'text', 'body' => implode("\n", $lines)];
+
+        return $this->result('stores', $cart, $messages, $session, ['store_options' => $page, 'state' => 'stores']);
+    }
+
+    private function beginCheckout(array $session, array $cart, array &$messages): array
     {
         if (empty($cart)) {
             $messages[] = ['type' => 'text', 'body' => 'Your cart is empty — pick an item first.'];
@@ -148,18 +196,25 @@ class ConversationEngine
             return $this->result('menu', $cart, $messages, $session);
         }
 
-        $customer = $this->catalog->customerFor($waId);
-        if (! $customer || empty($customer['address_id'])) {
+        $userId = (string) ($session['user_id'] ?? '');
+        $addressId = $session['address_id'] ?? null;
+
+        if (! $addressId) {
+            $customer = $this->catalog->customerFor($userId);
+            $addressId = $customer['address_id'] ?? null;
+        }
+
+        if (! $addressId) {
             $messages[] = ['type' => 'text', 'body' => 'I need a delivery address first. Add one in the FoodHunts app, then send "menu" here.'];
 
             return $this->result('menu', $cart, $messages, $session);
         }
 
         $link = $this->catalog->createPaymentLink(
-            $waId,
+            $userId,
             (string) ($session['restaurant_id'] ?? ''),
             $cart,
-            (string) $customer['address_id'],
+            (string) $addressId,
         );
 
         if (! $link) {
@@ -170,7 +225,7 @@ class ConversationEngine
 
         $messages[] = ['type' => 'text', 'body' => $this->cartSummary($cart)."\n\nPay here to confirm: ".$link];
 
-        return $this->result('done', [], $messages, $session, ['cart' => [], 'payment_link' => $link]);
+        return $this->result('done', [], $messages, $session, ['state' => 'done']);
     }
 
     private function cartSummary(array $cart): string
@@ -193,8 +248,6 @@ class ConversationEngine
             'state' => $state,
             'cart' => $cart,
             'messages' => $messages,
-            // The session carries its own state so the caller can persist it
-            // directly without rebuilding the array.
             'session' => array_merge($session, ['state' => $state, 'cart' => $cart], $extra),
         ];
     }

@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Services\WhatsApp\CatalogGateway;
 use App\Services\WhatsApp\ConversationEngine;
 use App\Services\WhatsApp\SessionStore;
 use App\Services\WhatsApp\WhatsAppClient;
@@ -34,8 +35,19 @@ class ProcessWhatsAppMessage implements ShouldQueue
         SessionStore $sessions,
         ConversationEngine $engine,
         WhatsAppClient $client,
+        CatalogGateway $catalog,
     ): void {
         $session = $sessions->load($this->waId);
+
+        // A verified link outranks session state: if the customer linked their
+        // account (or the session was reset), trust whatsapp_links.
+        if (empty($session['user_id'])) {
+            $linked = $catalog->linkedUser($this->waId);
+            if ($linked && ! empty($linked['user_id'])) {
+                $session['user_id'] = $linked['user_id'];
+                $session['address_id'] = $linked['address_id'] ?? null;
+            }
+        }
 
         $result = $engine->handle($session, $this->waId, $this->text);
 
