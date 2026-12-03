@@ -1,0 +1,56 @@
+<?php
+
+namespace App\Jobs;
+
+use App\Services\WhatsApp\ConversationEngine;
+use App\Services\WhatsApp\SessionStore;
+use App\Services\WhatsApp\WhatsAppClient;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Runs off the request so Meta always gets its 200 within a second, and so a
+ * slow catalogue query cannot turn into a webhook retry storm.
+ */
+class ProcessWhatsAppMessage implements ShouldQueue
+{
+    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    public int $tries = 3;
+
+    public array $backoff = [5, 30];
+
+    public function __construct(
+        public readonly string $waId,
+        public readonly string $text,
+    ) {
+    }
+
+    public function handle(
+        SessionStore $sessions,
+        ConversationEngine $engine,
+        WhatsAppClient $client,
+    ): void {
+        $session = $sessions->load($this->waId);
+
+        $result = $engine->handle($session, $this->waId, $this->text);
+
+        foreach ($result['messages'] as $message) {
+            match ($message['type'] ?? 'text') {
+                'buttons' => $client->sendButtons($this->waId, $message['body'], $message['buttons'] ?? []),
+                'list' => $client->sendList($this->waId, $message['body'], $message['button'] ?? 'Choose', $message['rows'] ?? []),
+                default => $client->sendText($this->waId, $message['body']),
+            };
+
+            $sessions->recordOutbound($this->waId, (string) ($message['body'] ?? ''));
+        }
+
+        $sessions->save($this->waId, $result['session']);
+
+        Log::info('whatsapp.handled', ['wa_id' => $this->waId, 'state' => $result['state']]);
+    }
+}

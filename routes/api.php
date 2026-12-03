@@ -17,11 +17,19 @@ use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\PushTokenController;
 use App\Http\Controllers\Api\PublicRestaurantController;
 use App\Http\Controllers\Api\PublicApi\BuyForMeController as PublicBuyForMeController;
+use App\Http\Controllers\Api\WhatsApp\WebhookController as WhatsAppWebhookController;
 use App\Http\Controllers\Api\Restaurant\RestaurantOrderController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', HealthController::class);
 Route::get('/feature-flags', [FeatureFlagController::class, 'index']);
+
+// WhatsApp Cloud API webhook. Public by necessity, but every POST must carry a
+// valid X-Hub-Signature-256 — see WebhookSignature. Meta verifies the GET once.
+Route::prefix('whatsapp')->group(function () {
+    Route::get('/webhook', [WhatsAppWebhookController::class, 'verify']);
+    Route::post('/webhook', [WhatsAppWebhookController::class, 'receive']);
+});
 
 Route::get('/public/buy-for-me/{token}', [PublicBuyForMeController::class, 'show']);
 Route::post('/public/buy-for-me/{token}/pay', [PublicBuyForMeController::class, 'pay']);

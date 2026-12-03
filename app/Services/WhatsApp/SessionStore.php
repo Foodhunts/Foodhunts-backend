@@ -1,0 +1,89 @@
+<?php
+
+namespace App\Services\WhatsApp;
+
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Conversation state lives in Supabase next to the rest of the platform, so
+ * support and admin can see exactly what a customer was told.
+ */
+class SessionStore
+{
+    private function headers(): array
+    {
+        $key = (string) config('whatsapp.supabase.service_key');
+
+        return ['apikey' => $key, 'Authorization' => 'Bearer '.$key, 'Prefer' => 'return=representation'];
+    }
+
+    private function url(string $path): string
+    {
+        return rtrim((string) config('whatsapp.supabase.url'), '/').'/rest/v1/'.$path;
+    }
+
+    public function load(string $waId): array
+    {
+        $response = Http::withHeaders($this->headers())->timeout(8)
+            ->get($this->url('whatsapp_sessions'), ['wa_id' => 'eq.'.$waId, 'limit' => 1]);
+
+        if ($response->failed() || empty($response->json())) {
+            return ['state' => 'new', 'cart' => []];
+        }
+
+        $row = $response->json()[0];
+
+        return is_array($row['state'] ?? null) ? $row['state'] : ['state' => 'new', 'cart' => []];
+    }
+
+    public function save(string $waId, array $state): void
+    {
+        $response = Http::withHeaders($this->headers() + ['Prefer' => 'resolution=merge-duplicates'])
+            ->timeout(8)
+            ->post($this->url('whatsapp_sessions').'?on_conflict=wa_id', [[
+                'wa_id' => $waId,
+                'state' => $state,
+                'last_message_at' => now()->toIso8601String(),
+            ]]);
+
+        if ($response->failed()) {
+            Log::warning('whatsapp.session_save_failed', ['status' => $response->status()]);
+        }
+    }
+
+    /**
+     * Returns false when this WhatsApp message id has already been handled.
+     * Meta retries deliveries, and a retried "yes" must not pay twice.
+     */
+    public function recordInbound(string $waId, string $messageId, ?string $text): bool
+    {
+        $response = Http::withHeaders($this->headers())->timeout(8)
+            ->post($this->url('whatsapp_messages'), [[
+                'wa_id' => $waId,
+                'wa_message_id' => $messageId,
+                'direction' => 'in',
+                'body' => $text,
+            ]]);
+
+        if ($response->status() === 409) {
+            return false;
+        }
+
+        if ($response->failed()) {
+            Log::warning('whatsapp.message_log_failed', ['status' => $response->status()]);
+        }
+
+        return true;
+    }
+
+    public function recordOutbound(string $waId, string $body): void
+    {
+        Http::withHeaders($this->headers())->timeout(8)
+            ->post($this->url('whatsapp_messages'), [[
+                'wa_id' => $waId,
+                'direction' => 'out',
+                'body' => mb_substr($body, 0, 2000),
+            ]]);
+    }
+}

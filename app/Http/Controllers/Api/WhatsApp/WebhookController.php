@@ -1,0 +1,69 @@
+<?php
+
+namespace App\Http\Controllers\Api\WhatsApp;
+
+use App\Http\Controllers\Controller;
+use App\Jobs\ProcessWhatsAppMessage;
+use App\Services\WhatsApp\SessionStore;
+use App\Services\WhatsApp\WebhookSignature;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Meta's webhook. Public by necessity, so everything here is defensive:
+ * verify the challenge, verify the signature, dedupe by message id, then hand
+ * the work to a queue.
+ */
+class WebhookController extends Controller
+{
+    public function verify(Request $request): Response
+    {
+        $mode = $request->query('hub_mode');
+        $token = $request->query('hub_verify_token');
+        $challenge = $request->query('hub_challenge');
+
+        if ($mode === 'subscribe' && $token && hash_equals((string) config('whatsapp.verify_token'), (string) $token)) {
+            return response((string) $challenge, 200)->header('Content-Type', 'text/plain');
+        }
+
+        return response('Forbidden', 403);
+    }
+
+    public function receive(Request $request, SessionStore $sessions): JsonResponse
+    {
+        $raw = $request->getContent();
+
+        if (! WebhookSignature::isValid($raw, $request->header('X-Hub-Signature-256'), config('whatsapp.app_secret'))) {
+            Log::warning('whatsapp.webhook_signature_invalid', ['ip' => $request->ip()]);
+
+            return response()->json(['error' => 'invalid signature'], 403);
+        }
+
+        $payload = json_decode($raw, true) ?: [];
+
+        foreach ($payload['entry'] ?? [] as $entry) {
+            foreach ($entry['changes'] ?? [] as $change) {
+                foreach ($change['value']['messages'] ?? [] as $message) {
+                    $waId = (string) ($message['from'] ?? '');
+                    $messageId = (string) ($message['id'] ?? '');
+                    $text = (string) ($message['text']['body'] ?? $message['button']['text'] ?? $message['interactive']['button_reply']['title'] ?? '');
+
+                    if ($waId === '' || $messageId === '' || $text === '') {
+                        continue;
+                    }
+
+                    if (! $sessions->recordInbound($waId, $messageId, $text)) {
+                        continue; // duplicate delivery
+                    }
+
+                    ProcessWhatsAppMessage::dispatch($waId, $text);
+                }
+            }
+        }
+
+        // Always 200 once the payload is authentic: anything else makes Meta retry.
+        return response()->json(['status' => 'ok']);
+    }
+}
