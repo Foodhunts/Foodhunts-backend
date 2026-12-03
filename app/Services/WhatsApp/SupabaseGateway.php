@@ -4,6 +4,7 @@ namespace App\Services\WhatsApp;
 
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Service-role access to Supabase. The bot never owns commerce data: it reads
@@ -177,6 +178,111 @@ class SupabaseGateway implements CatalogGateway
             Log::warning('whatsapp.quote_threw', ['error' => $e->getMessage()]);
 
             return null;
+        }
+    }
+
+    public function walletBalance(string $userId): ?float
+    {
+        $rows = $this->rest('wallets', ['select' => 'balance', 'user_id' => 'eq.'.$userId, 'limit' => 1]);
+
+        return isset($rows[0]['balance']) ? (float) $rows[0]['balance'] : null;
+    }
+
+    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array
+    {
+        $lines = array_map(function ($i) {
+            $vendor = round((float) $i['price'], 2);
+
+            return [
+                'menu_item_id' => $i['menu_item_id'],
+                'name' => $i['name'],
+                'quantity' => (int) $i['quantity'],
+                'price' => round($vendor * 1.065, 2),
+                'vendor_price' => $vendor,
+            ];
+        }, $items);
+
+        $payload = [
+            'user_id' => $userId,
+            'restaurant_id' => $restaurantId,
+            'delivery_address_id' => $addressId,
+            // Stable per checkout attempt: the RPC is idempotent on this value,
+            // so a retried message cannot pay twice.
+            'payment_reference' => 'wa-'.Str::uuid()->toString(),
+            'payment_method' => 'wallet',
+            'payment_provider' => 'wallet',
+            'currency' => 'NGN',
+            'subtotal' => $quote['subtotal'],
+            'total_amount' => $quote['total'],
+            'delivery_fee' => $quote['delivery_fee'],
+            'service_charge' => $quote['service_fee'],
+            'discount_amount' => $quote['discount'] ?? 0,
+            'items' => $lines,
+            'metadata' => ['source' => 'whatsapp'],
+        ];
+
+        try {
+            $response = Http::withHeaders($this->headers())->timeout(25)
+                ->post($this->base().'/rest/v1/rpc/create_order_checkout', $payload);
+
+            if ($response->failed()) {
+                $body = (string) $response->body();
+                Log::warning('whatsapp.wallet_pay_failed', ['status' => $response->status()]);
+
+                $error = str_contains($body, 'Insufficient wallet balance')
+                    ? 'insufficient_balance'
+                    : (str_contains($body, 'Wallet not found') ? 'no_wallet' : 'checkout_failed');
+
+                return ['ok' => false, 'error' => $error];
+            }
+
+            $orderId = (string) ($response->json('order_id') ?? '');
+
+            // The RPC creates the order but does not open dispatch (that normally
+            // happens in process-order), so wake the partner push explicitly.
+            if ($orderId !== '') {
+                try {
+                    Http::withHeaders($this->headers())->timeout(20)
+                        ->post($this->base().'/functions/v1/dzpatch-redispatch', ['order_ids' => [$orderId]]);
+                } catch (\Throwable $e) {
+                    Log::warning('whatsapp.redispatch_threw', ['error' => $e->getMessage()]);
+                }
+            }
+
+            return ['ok' => true, 'order_id' => $orderId];
+        } catch (\Throwable $e) {
+            Log::warning('whatsapp.wallet_pay_threw', ['error' => $e->getMessage()]);
+
+            return ['ok' => false, 'error' => 'checkout_failed'];
+        }
+    }
+
+    public function resolveLocation(string $userId, string $restaurantId, array $pin): array
+    {
+        try {
+            $response = Http::withHeaders($this->headers())->timeout(20)
+                ->post($this->base().'/functions/v1/whatsapp-location', [
+                    'user_id' => $userId,
+                    'restaurant_id' => $restaurantId,
+                    'latitude' => $pin['latitude'],
+                    'longitude' => $pin['longitude'],
+                    'label' => $pin['name'] ?? $pin['address'] ?? null,
+                ]);
+
+            if ($response->failed()) {
+                return ['ok' => false, 'error' => $response->json('error.code') ?? 'location_failed'];
+            }
+
+            return [
+                'ok' => true,
+                'address_id' => (string) $response->json('address_id'),
+                'label' => (string) $response->json('label'),
+                'distance_km' => (float) $response->json('distance_km'),
+            ];
+        } catch (\Throwable $e) {
+            Log::warning('whatsapp.location_threw', ['error' => $e->getMessage()]);
+
+            return ['ok' => false, 'error' => 'location_failed'];
         }
     }
 

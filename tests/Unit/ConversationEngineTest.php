@@ -79,6 +79,39 @@ class FakeCatalog implements CatalogGateway
         ];
     }
 
+    public ?float $balance = 5000.0;
+
+    public array $walletPayments = [];
+
+    public bool $walletFails = false;
+
+    public bool $locationOutOfZone = false;
+
+    public function walletBalance(string $userId): ?float
+    {
+        return $this->balance;
+    }
+
+    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array
+    {
+        $this->walletPayments[] = ['total' => $quote['total'], 'address' => $addressId];
+
+        if ($this->walletFails) {
+            return ['ok' => false, 'error' => 'insufficient_balance'];
+        }
+
+        return ['ok' => true, 'order_id' => 'order-abc12345'];
+    }
+
+    public function resolveLocation(string $userId, string $restaurantId, array $pin): array
+    {
+        if ($this->locationOutOfZone) {
+            return ['ok' => false, 'error' => 'out_of_zone'];
+        }
+
+        return ['ok' => true, 'address_id' => 'addr-pin', 'label' => '12 Chief Road', 'distance_km' => 1.4];
+    }
+
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
     {
         return $this->link;
@@ -216,6 +249,91 @@ class ConversationEngineTest extends TestCase
         $this->assertSame('done', $paid['state']);
         $this->assertStringContainsString('checkout.paystack.com', $paid['messages'][0]['body']);
         $this->assertSame([], $paid['cart']);
+    }
+
+    public function test_the_review_offers_wallet_when_the_balance_covers_it(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $result = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+
+        $body = $result['messages'][0]['body'];
+        $this->assertStringContainsString('Wallet balance: ₦5,000.00', $body);
+        $this->assertStringContainsString('WALLET', $body);
+    }
+
+    public function test_a_thin_balance_only_offers_card(): void
+    {
+        $catalog = new FakeCatalog;
+        $catalog->balance = 100.0;
+        [$engine] = $this->engine($catalog);
+
+        $result = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+
+        $body = $result['messages'][0]['body'];
+        $this->assertStringContainsString('does not cover this order', $body);
+        $this->assertStringNotContainsString('WALLET', $body);
+    }
+
+    public function test_wallet_pays_the_quoted_total_and_closes_the_order(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+        $paid = $engine->handle($review['session'], '2348030000000', 'wallet');
+
+        $this->assertSame('done', $paid['state']);
+        $this->assertSame([], $paid['cart']);
+        $this->assertStringContainsString('Paid from your wallet', $paid['messages'][0]['body']);
+        // The wallet is debited exactly what the customer was quoted.
+        $this->assertSame(2177.38, $catalog->walletPayments[0]['total']);
+    }
+
+    public function test_a_failed_wallet_payment_falls_back_to_card(): void
+    {
+        $catalog = new FakeCatalog;
+        $catalog->walletFails = true;
+        [$engine] = $this->engine($catalog);
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+        $result = $engine->handle($review['session'], '2348030000000', 'wallet');
+
+        $this->assertSame('confirm', $result['state']);
+        $this->assertStringContainsString('CARD', $result['messages'][0]['body']);
+        $this->assertNotEmpty($result['cart']);
+    }
+
+    public function test_a_shared_pin_becomes_the_delivery_address(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $result = $engine->handle(
+            $this->linkedSession($catalog),
+            '2348030000000',
+            'location',
+            ['latitude' => 5.79, 'longitude' => 6.12],
+        );
+
+        $this->assertSame('addr-pin', $result['session']['address_id']);
+        $this->assertSame('confirm', $result['state']);
+        $this->assertStringContainsString('12 Chief Road', $result['messages'][0]['body']);
+    }
+
+    public function test_an_out_of_zone_pin_is_refused(): void
+    {
+        $catalog = new FakeCatalog;
+        $catalog->locationOutOfZone = true;
+        [$engine] = $this->engine($catalog);
+
+        $result = $engine->handle(
+            $this->linkedSession($catalog),
+            '2348030000000',
+            'location',
+            ['latitude' => 9.06, 'longitude' => 7.49],
+        );
+
+        $this->assertStringContainsString('outside our delivery area', $result['messages'][0]['body']);
+        $this->assertSame('addr-1', $result['session']['address_id']);
     }
 
     public function test_no_payment_is_opened_before_confirmation(): void

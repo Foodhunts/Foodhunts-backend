@@ -48,17 +48,44 @@ class WebhookController extends Controller
                 foreach ($change['value']['messages'] ?? [] as $message) {
                     $waId = (string) ($message['from'] ?? '');
                     $messageId = (string) ($message['id'] ?? '');
-                    $text = (string) ($message['text']['body'] ?? $message['button']['text'] ?? $message['interactive']['button_reply']['title'] ?? '');
+                    $type = (string) ($message['type'] ?? 'text');
 
-                    if ($waId === '' || $messageId === '' || $text === '') {
+                    $text = (string) ($message['text']['body']
+                        ?? $message['button']['text']
+                        ?? $message['interactive']['button_reply']['title']
+                        ?? $message['interactive']['list_reply']['title']
+                        ?? '');
+
+                    // A shared pin is a first-class input: the customer does not
+                    // have to type an address.
+                    $pin = null;
+                    if ($type === 'location' && isset($message['location']['latitude'], $message['location']['longitude'])) {
+                        $pin = [
+                            'latitude' => (float) $message['location']['latitude'],
+                            'longitude' => (float) $message['location']['longitude'],
+                            'name' => $message['location']['name'] ?? null,
+                            'address' => $message['location']['address'] ?? null,
+                        ];
+                        $text = 'location';
+                    }
+
+                    if ($waId === '' || $messageId === '') {
                         continue;
                     }
 
-                    if (! $sessions->recordInbound($waId, $messageId, $text)) {
+                    if ($text === '' && $pin === null) {
+                        continue; // stickers, reactions, media we do not handle
+                    }
+
+                    $logged = $pin !== null
+                        ? 'location:'.$pin['latitude'].','.$pin['longitude']
+                        : $text;
+
+                    if (! $sessions->recordInbound($waId, $messageId, $logged)) {
                         continue; // duplicate delivery
                     }
 
-                    ProcessWhatsAppMessage::dispatch($waId, $text);
+                    ProcessWhatsAppMessage::dispatch($waId, $text, $pin);
                 }
             }
         }

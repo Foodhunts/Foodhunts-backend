@@ -39,6 +39,25 @@ interface CatalogGateway
      */
     public function quote(string $userId, string $restaurantId, array $items, string $addressId): ?array;
 
+    /** Wallet balance in naira, null when the customer has no wallet. */
+    public function walletBalance(string $userId): ?float;
+
+    /**
+     * Pay from the wallet: the platform RPC debits and creates the order in one
+     * transaction, then dispatch is opened.
+     *
+     * @return array{ok:bool,order_id?:string,error?:string}
+     */
+    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array;
+
+    /**
+     * Turn a shared pin into a saved address, validating the delivery zone.
+     *
+     * @param  array{latitude:float,longitude:float,name?:?string,address?:?string}  $pin
+     * @return array{ok:bool,address_id?:string,label?:string,distance_km?:float,error?:string}
+     */
+    public function resolveLocation(string $userId, string $restaurantId, array $pin): array;
+
     /** Create a Paystack checkout for a cart and return the authorisation URL. */
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string;
 }

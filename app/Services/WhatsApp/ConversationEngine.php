@@ -24,7 +24,7 @@ class ConversationEngine
     /**
      * @return array{state:string,cart:array,messages:array<int,array<string,mixed>>,session:array}
      */
-    public function handle(array $session, string $waId, string $input): array
+    public function handle(array $session, string $waId, string $input, ?array $pin = null): array
     {
         $text = trim(mb_strtolower($input));
 
@@ -35,6 +35,11 @@ class ConversationEngine
         // ── Identity gate ───────────────────────────────────────────────
         if (empty($session['user_id'])) {
             return $this->linkStep($session, $waId, $text);
+        }
+
+        // A shared pin replaces the saved address for this order.
+        if ($pin !== null) {
+            return $this->useSharedLocation($session, $pin, []);
         }
 
         $state = $session['state'] ?? 'new';
@@ -142,7 +147,11 @@ class ConversationEngine
                 return $this->result('menu', $cart, $messages, $session, ['menu_options' => $menu]);
 
             case 'confirm':
-                if (in_array($text, ['yes', 'y', 'confirm'], true)) {
+                if ($text === 'wallet') {
+                    return $this->payWithWallet($session, $cart, $messages);
+                }
+
+                if (in_array($text, ['yes', 'y', 'confirm', 'card', 'pay'], true)) {
                     return $this->payNow($session, $cart, $messages);
                 }
 
@@ -152,7 +161,7 @@ class ConversationEngine
                     return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
                 }
 
-                $messages[] = ['type' => 'text', 'body' => 'Send "yes" to pay, "back" to change the cart, or "reset".'];
+                $messages[] = ['type' => 'text', 'body' => 'Send "wallet" to pay from your balance, "card" for a payment link, or "back" to change the cart.'];
 
                 return $this->result('confirm', $cart, $messages, $session);
 
@@ -267,11 +276,99 @@ class ConversationEngine
         $lines[] = '';
         $lines[] = 'Total payable: ₦'.number_format((float) $quote['total'], 2);
         $lines[] = '';
-        $lines[] = 'Reply "yes" to pay, "back" to change the cart.';
+
+        $balance = $this->catalog->walletBalance($userId);
+        if ($balance !== null && $balance >= (float) $quote['total']) {
+            $lines[] = 'Wallet balance: ₦'.number_format($balance, 2);
+            $lines[] = 'Reply WALLET to pay from your balance, CARD for a payment link, or BACK to change the cart.';
+        } else {
+            $lines[] = $balance !== null
+                ? 'Wallet balance ₦'.number_format($balance, 2).' does not cover this order.'
+                : 'No wallet on this account.';
+            $lines[] = 'Reply CARD to pay with a card, or BACK to change the cart.';
+        }
 
         $messages[] = ['type' => 'text', 'body' => implode("\n", $lines)];
 
         return $this->result('confirm', $cart, $messages, $session, ['quote' => $quote, 'address_id' => $addressId]);
+    }
+
+    private function useSharedLocation(array $session, array $pin, array $messages): array
+    {
+        $userId = (string) ($session['user_id'] ?? '');
+        $restaurantId = (string) ($session['restaurant_id'] ?? '');
+
+        if ($restaurantId === '') {
+            return $this->result($session['state'] ?? 'new', $session['cart'] ?? [], [[
+                'type' => 'text',
+                'body' => 'Pick a restaurant first, then share the pin.',
+            ]], $session);
+        }
+
+        $resolved = $this->catalog->resolveLocation($userId, $restaurantId, $pin);
+
+        if (! ($resolved['ok'] ?? false)) {
+            $reason = $resolved['error'] ?? 'location_failed';
+            $body = match ($reason) {
+                'out_of_zone' => 'That spot is outside our delivery area. Share a pin closer to the restaurant.',
+                'too_far' => 'That pin is too far to deliver. Try an address nearer the kitchen.',
+                default => 'I could not use that location. Try sharing the pin again, or add an address in the app.',
+            };
+
+            return $this->result($session['state'] ?? 'new', $session['cart'] ?? [], [['type' => 'text', 'body' => $body]], $session);
+        }
+
+        $session['address_id'] = $resolved['address_id'];
+        $messages[] = [
+            'type' => 'text',
+            'body' => 'Using '.($resolved['label'] ?? 'your shared pin').' ('.$resolved['distance_km'].' km away).',
+        ];
+
+        $cart = $session['cart'] ?? [];
+        if (empty($cart)) {
+            return $this->result('menu', [], $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
+        }
+
+        return $this->reviewCart($session, $cart, $messages);
+    }
+
+    private function payWithWallet(array $session, array $cart, array &$messages): array
+    {
+        $userId = (string) ($session['user_id'] ?? '');
+        $addressId = (string) ($session['address_id'] ?? '');
+        $quote = $session['quote'] ?? null;
+
+        if ($userId === '' || $addressId === '' || empty($cart) || ! is_array($quote)) {
+            $messages[] = ['type' => 'text', 'body' => 'That order expired. Send "menu" to start again.'];
+
+            return $this->result('new', [], $messages, $session);
+        }
+
+        $result = $this->catalog->payWithWallet(
+            $userId,
+            (string) ($session['restaurant_id'] ?? ''),
+            $cart,
+            $addressId,
+            $quote,
+        );
+
+        if (! ($result['ok'] ?? false)) {
+            $body = match ($result['error'] ?? '') {
+                'insufficient_balance' => 'Your wallet balance is too low for this order. Reply CARD to pay with a card.',
+                'no_wallet' => 'This account has no wallet. Reply CARD to pay with a card.',
+                default => 'The wallet payment did not go through. Reply CARD to pay with a card, or try again.',
+            };
+            $messages[] = ['type' => 'text', 'body' => $body];
+
+            return $this->result('confirm', $cart, $messages, $session);
+        }
+
+        $messages[] = [
+            'type' => 'text',
+            'body' => "Paid from your wallet. Order placed — we'll send updates here as it moves.\n\nReference: ".substr((string) ($result['order_id'] ?? ''), 0, 8),
+        ];
+
+        return $this->result('done', [], $messages, $session, ['state' => 'done', 'cart' => [], 'order_id' => $result['order_id'] ?? null]);
     }
 
     private function payNow(array $session, array $cart, array &$messages): array

@@ -28,6 +28,7 @@ class ProcessWhatsAppMessage implements ShouldQueue
     public function __construct(
         public readonly string $waId,
         public readonly string $text,
+        public readonly ?array $pin = null,
     ) {
     }
 
@@ -49,7 +50,7 @@ class ProcessWhatsAppMessage implements ShouldQueue
             }
         }
 
-        $result = $engine->handle($session, $this->waId, $this->text);
+        $result = $engine->handle($session, $this->waId, $this->text, $this->pin);
 
         foreach ($result['messages'] as $message) {
             match ($message['type'] ?? 'text') {
