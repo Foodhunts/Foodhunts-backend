@@ -142,6 +142,44 @@ class SupabaseGateway implements CatalogGateway
         ];
     }
 
+    public function quote(string $userId, string $restaurantId, array $items, string $addressId): ?array
+    {
+        $payload = [
+            'user_id' => $userId,
+            'restaurant_id' => $restaurantId,
+            'address_id' => $addressId,
+            'items' => array_map(fn ($i) => [
+                'menu_item_id' => $i['menu_item_id'],
+                'quantity' => (int) $i['quantity'],
+            ], $items),
+        ];
+
+        try {
+            $response = Http::withHeaders($this->headers())->timeout(15)
+                ->post($this->base().'/functions/v1/whatsapp-quote', $payload);
+
+            if ($response->failed()) {
+                Log::warning('whatsapp.quote_failed', [
+                    'status' => $response->status(),
+                    'error' => $response->json('error.code'),
+                ]);
+
+                return null;
+            }
+
+            $quote = (array) $response->json('quote');
+            $meta = (array) $response->json('meta');
+            $quote['distance_km'] = $meta['distance_km'] ?? null;
+            $quote['restaurant_name'] = $meta['restaurant_name'] ?? null;
+
+            return $quote;
+        } catch (\Throwable $e) {
+            Log::warning('whatsapp.quote_threw', ['error' => $e->getMessage()]);
+
+            return null;
+        }
+    }
+
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
     {
         $payload = [

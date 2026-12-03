@@ -32,6 +32,13 @@ interface CatalogGateway
      */
     public function redeemCode(string $waId, string $code): array;
 
+    /**
+     * Price the cart before an order exists.
+     *
+     * @return array{subtotal:float,service_fee:float,platform_adjustment_total:float,delivery_fee:float,discount:float,total:float,distance_km?:float}|null
+     */
+    public function quote(string $userId, string $restaurantId, array $items, string $addressId): ?array;
+
     /** Create a Paystack checkout for a cart and return the authorisation URL. */
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string;
 }

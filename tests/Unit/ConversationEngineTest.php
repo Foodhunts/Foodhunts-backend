@@ -22,10 +22,11 @@ class FakeCatalog implements CatalogGateway
 
     public ?string $link = 'https://checkout.paystack.com/abc';
 
-    /** The only code this fake will accept. */
     public string $code = '123456';
 
     public array $redeemCalls = [];
+
+    public array $quoteCalls = [];
 
     public function stores(): array
     {
@@ -58,6 +59,26 @@ class FakeCatalog implements CatalogGateway
         return ['ok' => true, 'user' => $this->customer];
     }
 
+    /**
+     * Mirrors what whatsapp-quote returns for one ₦1,500 item a kilometre away:
+     * 1,500 vendor + 97.50 adjustment + 79.88 service fee + 500 delivery.
+     */
+    public function quote(string $userId, string $restaurantId, array $items, string $addressId): ?array
+    {
+        $this->quoteCalls[] = ['items' => $items, 'address' => $addressId];
+
+        return [
+            'vendor_subtotal' => 1500.0,
+            'subtotal' => 1597.5,
+            'platform_adjustment_total' => 97.5,
+            'service_fee' => 79.88,
+            'delivery_fee' => 500.0,
+            'discount' => 0.0,
+            'total' => 2177.38,
+            'distance_km' => 1.0,
+        ];
+    }
+
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
     {
         return $this->link;
@@ -80,6 +101,7 @@ class ConversationEngineTest extends TestCase
             'user_id' => 'user-1',
             'address_id' => 'addr-1',
             'restaurant_id' => 'store-1',
+            'store_name' => 'Maestro',
             'menu_options' => $catalog->items,
             'cart' => [['menu_item_id' => 'item-1', 'name' => 'Jollof', 'price' => 1500.0, 'quantity' => 1]],
         ];
@@ -139,6 +161,19 @@ class ConversationEngineTest extends TestCase
         $this->assertSame(3, $result['cart'][0]['quantity']);
     }
 
+    public function test_remove_drops_a_line(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $session = $this->linkedSession($catalog);
+        $session['cart'][] = ['menu_item_id' => 'item-2', 'name' => 'Chicken', 'price' => 2000.0, 'quantity' => 1];
+
+        $result = $engine->handle($session, '2348030000000', 'remove 1');
+
+        $this->assertCount(1, $result['cart']);
+        $this->assertSame('item-2', $result['cart'][0]['menu_item_id']);
+    }
+
     public function test_checkout_without_an_address_asks_for_one(): void
     {
         $catalog = new FakeCatalog;
@@ -154,14 +189,42 @@ class ConversationEngineTest extends TestCase
         $this->assertStringContainsString('delivery address', $result['messages'][0]['body']);
     }
 
-    public function test_checkout_returns_the_payment_link_and_clears_the_cart(): void
+    public function test_the_review_shows_both_fees_as_separate_lines(): void
     {
         [$engine, $catalog] = $this->engine();
 
         $result = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
 
-        $this->assertSame('done', $result['state']);
-        $this->assertStringContainsString('checkout.paystack.com', $result['messages'][0]['body']);
-        $this->assertSame([], $result['cart']);
+        $body = $result['messages'][0]['body'];
+        $this->assertSame('confirm', $result['state']);
+        $this->assertStringContainsString('Platform adjustment (6.5%): ₦97.50', $body);
+        $this->assertStringContainsString('Service fee (5%): ₦79.88', $body);
+        $this->assertStringContainsString('Delivery: ₦500.00', $body);
+        $this->assertStringContainsString('Total payable: ₦2,177.38', $body);
+        // Never merged into a single 11.5% charge.
+        $this->assertStringNotContainsString('11.5', $body);
+        $this->assertNotEmpty($catalog->quoteCalls);
+    }
+
+    public function test_yes_after_the_review_returns_the_payment_link(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+        $paid = $engine->handle($review['session'], '2348030000000', 'yes');
+
+        $this->assertSame('done', $paid['state']);
+        $this->assertStringContainsString('checkout.paystack.com', $paid['messages'][0]['body']);
+        $this->assertSame([], $paid['cart']);
+    }
+
+    public function test_no_payment_is_opened_before_confirmation(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+
+        $this->assertSame('confirm', $review['state']);
+        $this->assertStringNotContainsString('checkout.paystack.com', $review['messages'][0]['body']);
     }
 }

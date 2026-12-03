@@ -82,7 +82,26 @@ class ConversationEngine
 
             case 'menu':
                 if ($text === 'done') {
-                    return $this->beginCheckout($session, $cart, $messages);
+                    return $this->reviewCart($session, $cart, $messages);
+                }
+
+                if (preg_match('/^(?:remove|drop)\s+(\d+)$/', $text, $rm)) {
+                    $index = (int) $rm[1] - 1;
+                    if (! isset($cart[$index])) {
+                        $messages[] = ['type' => 'text', 'body' => 'There is no item '.($index + 1).' in your cart.'];
+
+                        return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
+                    }
+                    array_splice($cart, $index, 1);
+                    $messages[] = ['type' => 'text', 'body' => $this->cartSummary($cart)."\n\nSend \"done\" to check out, or \"menu\" to start over."];
+
+                    return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
+                }
+
+                if ($text === 'clear') {
+                    $messages[] = ['type' => 'text', 'body' => 'Cart cleared. Pick an item to start again.'];
+
+                    return $this->result('menu', [], $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
                 }
 
                 if (! preg_match('/^(\d+)\s*(?:x|\*)?\s*(\d+)?$/', $text, $m)) {
@@ -124,10 +143,16 @@ class ConversationEngine
 
             case 'confirm':
                 if (in_array($text, ['yes', 'y', 'confirm'], true)) {
-                    return $this->beginCheckout($session, $cart, $messages);
+                    return $this->payNow($session, $cart, $messages);
                 }
 
-                $messages[] = ['type' => 'text', 'body' => 'Send "yes" to continue, or "reset" to start over.'];
+                if (in_array($text, ['no', 'back', 'edit'], true)) {
+                    $messages[] = ['type' => 'text', 'body' => $this->cartSummary($cart)."\n\nAdd another item, or send \"done\" again."];
+
+                    return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
+                }
+
+                $messages[] = ['type' => 'text', 'body' => 'Send "yes" to pay, "back" to change the cart, or "reset".'];
 
                 return $this->result('confirm', $cart, $messages, $session);
 
@@ -188,12 +213,17 @@ class ConversationEngine
         return $this->result('stores', $cart, $messages, $session, ['store_options' => $page, 'state' => 'stores']);
     }
 
-    private function beginCheckout(array $session, array $cart, array &$messages): array
+    /**
+     * Price the cart server-side and ask for confirmation. The PRD forbids the
+     * WhatsApp channel from computing its own totals, and requires the 5%
+     * service fee and the 6.5% adjustment to be shown as separate lines.
+     */
+    private function reviewCart(array $session, array $cart, array &$messages): array
     {
         if (empty($cart)) {
             $messages[] = ['type' => 'text', 'body' => 'Your cart is empty — pick an item first.'];
 
-            return $this->result('menu', $cart, $messages, $session);
+            return $this->result('menu', $cart, $messages, $session, ['menu_options' => $session['menu_options'] ?? []]);
         }
 
         $userId = (string) ($session['user_id'] ?? '');
@@ -210,20 +240,70 @@ class ConversationEngine
             return $this->result('menu', $cart, $messages, $session);
         }
 
-        $link = $this->catalog->createPaymentLink(
-            $userId,
-            (string) ($session['restaurant_id'] ?? ''),
-            $cart,
-            (string) $addressId,
-        );
+        $quote = $this->catalog->quote($userId, (string) ($session['restaurant_id'] ?? ''), $cart, (string) $addressId);
 
-        if (! $link) {
-            $messages[] = ['type' => 'text', 'body' => 'I could not open a payment link. Please try again, or order in the app.'];
+        if (! $quote) {
+            $messages[] = ['type' => 'text', 'body' => 'I could not price that cart just now. Please try again in a moment.'];
 
             return $this->result('confirm', $cart, $messages, $session);
         }
 
-        $messages[] = ['type' => 'text', 'body' => $this->cartSummary($cart)."\n\nPay here to confirm: ".$link];
+        $lines = [$session['store_name'] ?? 'Your order'];
+        if (isset($quote['distance_km'])) {
+            $lines[0] .= ' — '.$quote['distance_km'].' km away';
+        }
+        $lines[] = '';
+        foreach ($cart as $line) {
+            $lines[] = $line['quantity'].'× '.$line['name'].' — ₦'.number_format($line['price'] * $line['quantity'], 2);
+        }
+        $lines[] = '';
+        $lines[] = 'Food subtotal: ₦'.number_format((float) $quote['vendor_subtotal'], 2);
+        $lines[] = 'Platform adjustment (6.5%): ₦'.number_format((float) $quote['platform_adjustment_total'], 2);
+        $lines[] = 'Service fee (5%): ₦'.number_format((float) $quote['service_fee'], 2);
+        $lines[] = 'Delivery: ₦'.number_format((float) $quote['delivery_fee'], 2);
+        if (($quote['discount'] ?? 0) > 0) {
+            $lines[] = 'Discount: -₦'.number_format((float) $quote['discount'], 2);
+        }
+        $lines[] = '';
+        $lines[] = 'Total payable: ₦'.number_format((float) $quote['total'], 2);
+        $lines[] = '';
+        $lines[] = 'Reply "yes" to pay, "back" to change the cart.';
+
+        $messages[] = ['type' => 'text', 'body' => implode("\n", $lines)];
+
+        return $this->result('confirm', $cart, $messages, $session, ['quote' => $quote, 'address_id' => $addressId]);
+    }
+
+    private function payNow(array $session, array $cart, array &$messages): array
+    {
+        $userId = (string) ($session['user_id'] ?? '');
+        $addressId = (string) ($session['address_id'] ?? '');
+
+        if ($userId === '' || $addressId === '' || empty($cart)) {
+            $messages[] = ['type' => 'text', 'body' => 'Something went missing from that order. Send "menu" to start again.'];
+
+            return $this->result('new', [], $messages, $session);
+        }
+
+        $link = $this->catalog->createPaymentLink(
+            $userId,
+            (string) ($session['restaurant_id'] ?? ''),
+            $cart,
+            $addressId,
+        );
+
+        if (! $link) {
+            $messages[] = ['type' => 'text', 'body' => 'I could not open a payment link. Send "yes" to retry, or order in the app.'];
+
+            return $this->result('confirm', $cart, $messages, $session);
+        }
+
+        $total = $session['quote']['total'] ?? null;
+        $body = $total !== null
+            ? 'Total ₦'.number_format((float) $total, 2).". Pay here: ".$link
+            : 'Pay here: '.$link;
+
+        $messages[] = ['type' => 'text', 'body' => $body];
 
         return $this->result('done', [], $messages, $session, ['state' => 'done']);
     }
