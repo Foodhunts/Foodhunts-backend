@@ -37,6 +37,12 @@ class ConversationEngine
             return $this->linkStep($session, $waId, $text);
         }
 
+        // "restaurants in abraka" / "anywhere near asaba" — a place query is
+        // answered with a filtered list instead of the generic nudge.
+        if (preg_match('/(?:in|around|near)\s+([a-z][a-z\s'-]{1,30})$/i', $text, $m) === 1) {
+            return $this->showStores($session, $session['cart'] ?? [], [], trim($m[1]));
+        }
+
         // A shared pin replaces the saved address for this order.
         if ($pin !== null) {
             return $this->useSharedLocation($session, $pin, []);
@@ -203,9 +209,30 @@ class ConversationEngine
         ]], $session);
     }
 
-    private function showStores(array $session, array $cart, array $messages): array
+    private function showStores(array $session, array $cart, array $messages, ?string $city = null): array
     {
         $stores = $this->catalog->stores();
+
+        // "restaurants in asaba" is a reasonable thing to type; without this the
+        // only accepted input was a number from the list.
+        if ($city !== null && $city !== '') {
+            $needle = mb_strtolower($city);
+            $matched = array_values(array_filter(
+                $stores,
+                fn ($store) => mb_strpos(mb_strtolower((string) ($store['city'] ?? '')), $needle) !== false,
+            ));
+
+            if ($matched === []) {
+                $cities = array_values(array_unique(array_filter(array_map(fn ($s) => $s['city'] ?? null, $stores))));
+                $messages[] = ['type' => 'text', 'body' => 'Nothing in '.$city.' yet. We are live in: '.implode(', ', array_slice($cities, 0, 6)).'.'];
+
+                return $this->showStores($session, $cart, $messages);
+            }
+
+            $stores = $matched;
+            $messages[] = ['type' => 'text', 'body' => 'Kitchens in '.$city.':'];
+        }
+
         if (empty($stores)) {
             $messages[] = ['type' => 'text', 'body' => 'No kitchens are open right now. Please try again shortly.'];
 

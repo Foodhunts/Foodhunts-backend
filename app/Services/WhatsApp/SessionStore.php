@@ -39,7 +39,15 @@ class SessionStore
 
     public function save(string $waId, array $state): void
     {
-        $response = Http::withHeaders($this->headers() + ['Prefer' => 'resolution=merge-duplicates'])
+        // array_merge, not `+`. With the union operator the LEFT side wins on a
+        // shared key, so `Prefer: return=representation` survived and
+        // `resolution=merge-duplicates` was dropped — making this a plain INSERT.
+        // Every save after the first therefore failed with 409 duplicate key, the
+        // session was never persisted, and the bot restarted from scratch on each
+        // message: a customer who picked store "3" was told to send "menu".
+        $headers = array_merge($this->headers(), ['Prefer' => 'resolution=merge-duplicates']);
+
+        $response = Http::withHeaders($headers)
             ->timeout(8)
             ->post($this->url('whatsapp_sessions').'?on_conflict=wa_id', [[
                 'wa_id' => $waId,
@@ -48,7 +56,10 @@ class SessionStore
             ]]);
 
         if ($response->failed()) {
-            Log::warning('whatsapp.session_save_failed', ['status' => $response->status()]);
+            // Status and body in the message: the log view renders the line only.
+            Log::warning(
+                'whatsapp.session_save_failed status='.$response->status().' body='.substr($response->body(), 0, 160)
+            );
         }
     }
 
