@@ -39,7 +39,7 @@ class ConversationEngine
 
         // "restaurants in abraka" / "anywhere near asaba" — a place query is
         // answered with a filtered list instead of the generic nudge.
-        if (preg_match('/(?:in|around|near)\s+([a-z][a-z\s'-]{1,30})$/i', $text, $m) === 1) {
+        if (preg_match('/(?:in|around|near)\s+([a-z][a-z\s-]{1,30})$/i', $text, $m) === 1) {
             return $this->showStores($session, $session['cart'] ?? [], [], trim($m[1]));
         }
 
