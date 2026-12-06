@@ -130,7 +130,7 @@ class WhatsAppClient
                 // renders the line, not the context array, and a bare
                 // "whatsapp.send_failed" is undiagnosable.
                 $error = (string) ($response->json('error.message') ?: substr($response->body(), 0, 200));
-                Log::warning("whatsapp.send_failed status={$response->status()} error={$error}", [
+                Log::warning("whatsapp.send_failed status={$response->status()} phone={$phone} version={$version} error={$error}", [
                     'status' => $response->status(),
                     'error' => $error,
                 ]);
