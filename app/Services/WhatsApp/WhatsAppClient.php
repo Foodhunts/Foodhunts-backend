@@ -20,12 +20,20 @@ class WhatsAppClient
 
     private function cfg(string $key): ?string
     {
-        return match ($key) {
+        // Environment variables pasted into a dashboard routinely arrive with a
+        // trailing newline or space. An untrimmed token produces a malformed
+        // Authorization header and Graph answers 401, which looks exactly like an
+        // expired token — so trim before anything is used.
+        $value = match ($key) {
             'phone' => $this->phoneNumberId ?? config('whatsapp.phone_number_id'),
             'token' => $this->token ?? config('whatsapp.access_token'),
             'version' => $this->version ?? config('whatsapp.graph_version'),
             default => null,
         };
+
+        $value = $value === null ? null : trim((string) $value);
+
+        return $value === '' ? null : $value;
     }
 
     public function sendText(string $to, string $body): bool
@@ -118,9 +126,13 @@ class WhatsAppClient
                 ->post("https://graph.facebook.com/{$version}/{$phone}/messages", $body);
 
             if ($response->failed()) {
-                Log::warning('whatsapp.send_failed', [
+                // Put the reason in the message itself: Laravel Cloud's log view
+                // renders the line, not the context array, and a bare
+                // "whatsapp.send_failed" is undiagnosable.
+                $error = (string) ($response->json('error.message') ?: substr($response->body(), 0, 200));
+                Log::warning("whatsapp.send_failed status={$response->status()} error={$error}", [
                     'status' => $response->status(),
-                    'error' => $response->json('error.message'),
+                    'error' => $error,
                 ]);
 
                 return false;
