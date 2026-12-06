@@ -39,11 +39,30 @@ class ConversationEngine
 
         // "restaurants in abraka" / "anywhere near asaba" — a place query is
         // answered with a filtered list instead of the generic nudge.
-        $placeMatch = preg_match('/(?:in|around|near)\s+([a-z][a-z\s-]{1,30})$/i', $text, $m);
-        \Log::info('whatsapp.place_check', ['text' => $text, 'result' => $placeMatch, 'city' => $m[1] ?? null]);
+        // Plain string parsing, not a regex: the pattern form kept misfiring
+        // inside this single-quoted literal. "restaurants in abraka",
+        // "anywhere near asaba", "in abraka" all resolve to a city.
+        $placeCity = null;
+        foreach ([' in ', ' near ', ' around '] as $needle) {
+            $pos = mb_strpos($text, $needle);
+            if ($pos !== false) {
+                $placeCity = trim(mb_substr($text, $pos + mb_strlen($needle)));
+                break;
+            }
+        }
+        if ($placeCity === null) {
+            foreach (['in ', 'near ', 'around '] as $prefix) {
+                if (mb_strpos($text, $prefix) === 0) {
+                    $placeCity = trim(mb_substr($text, mb_strlen($prefix)));
+                    break;
+                }
+            }
+        }
 
-        if ($placeMatch === 1) {
-            return $this->showStores($session, $session['cart'] ?? [], [], trim($m[1]));
+        \Log::info('whatsapp.place_check city='.($placeCity ?? 'none'));
+
+        if ($placeCity !== null && $placeCity !== '') {
+            return $this->showStores($session, $session['cart'] ?? [], [], $placeCity);
         }
 
         // A shared pin replaces the saved address for this order.
