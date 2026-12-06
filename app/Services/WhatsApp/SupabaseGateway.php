@@ -292,16 +292,18 @@ class SupabaseGateway implements CatalogGateway
             'user_id' => $userId,
             'restaurant_id' => $restaurantId,
             'delivery_address_id' => $addressId,
-            'payment_method' => 'card',
-            'channel' => 'whatsapp',
-            'items' => array_map(fn ($i) => [
+            // init-payment's schema is `cart`, not `items`; unknown keys are
+            // stripped by zod and the request failed validation with
+            // 'cart: Required' — which surfaced to the customer as 'I could not
+            // open a payment link'. Prices are sent for comparison only; the
+            // function computes the charge itself.
+            'cart' => array_map(fn ($i) => [
                 'menu_item_id' => $i['menu_item_id'],
                 'name' => $i['name'],
-                'quantity' => $i['quantity'],
+                'quantity' => (int) $i['quantity'],
                 'price' => $i['price'],
                 'vendor_price' => $i['vendor_price'] ?? $i['price'],
             ], $items),
-            'metadata' => ['source' => 'whatsapp'],
         ];
 
         try {
@@ -309,10 +311,9 @@ class SupabaseGateway implements CatalogGateway
                 ->post($this->base().'/functions/v1/init-payment', $payload);
 
             if ($response->failed()) {
-                Log::warning('whatsapp.init_payment_failed', [
-                    'status' => $response->status(),
-                    'error' => $response->json('error'),
-                ]);
+                Log::warning(
+                    'whatsapp.init_payment_failed status='.$response->status().' body='.substr($response->body(), 0, 200)
+                );
 
                 return null;
             }
