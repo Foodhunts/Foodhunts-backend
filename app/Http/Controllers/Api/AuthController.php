@@ -28,7 +28,7 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
-        $this->authService->logout($request->user());
+        $this->authService->logout((string) $request->bearerToken());
 
         return response()->json(['message' => 'Logged out']);
     }
@@ -40,20 +40,28 @@ class AuthController extends Controller
 
     public function profile(Request $request): JsonResponse
     {
-        $request->validate(['name' => ['sometimes', 'string', 'max:255'], 'first_name' => ['sometimes', 'nullable', 'string', 'max:255'], 'last_name' => ['sometimes', 'nullable', 'string', 'max:255'], 'phone' => ['sometimes', 'string', 'max:30', 'unique:users,phone,'.$request->user()->id]]);
-        $request->user()->update($request->only(['name', 'first_name', 'last_name', 'phone']));
+        $request->validate(['name' => ['sometimes', 'string', 'max:255'], 'first_name' => ['sometimes', 'nullable', 'string', 'max:255'], 'last_name' => ['sometimes', 'nullable', 'string', 'max:255'], 'phone_number' => ['sometimes', 'nullable', 'string', 'max:30', 'unique:users,phone_number,'.$request->user()->id]]);
+        $request->user()->update($request->only(['name', 'first_name', 'last_name', 'phone_number']));
         return response()->json(['success' => true, 'message' => 'Profile updated successfully', 'data' => ['user' => new UserResource($request->user()->refresh())]]);
     }
 
     public function forgotPassword(Request $request): JsonResponse
     {
         $request->validate(['email' => ['required', 'email']]);
+
+        $this->authService->recoverPassword($request->string('email')->toString());
+
         return response()->json(['success' => true, 'message' => 'If the account exists, a reset link has been sent.', 'data' => []]);
     }
 
     public function resetPassword(Request $request): JsonResponse
     {
         $request->validate(['email' => ['required', 'email'], 'token' => ['required'], 'password' => ['required', 'confirmed', 'min:8']]);
-        return response()->json(['success' => true, 'message' => 'Password reset request accepted.', 'data' => []]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Complete password reset through the Supabase recovery session.',
+            'code' => 'SUPABASE_RECOVERY_SESSION_REQUIRED',
+        ], 422);
     }
 }
