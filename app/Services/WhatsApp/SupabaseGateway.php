@@ -307,7 +307,15 @@ class SupabaseGateway implements CatalogGateway
         ];
 
         try {
-            $response = Http::withHeaders($this->headers())->timeout(20)
+            // init-payment only trusts a user JWT or an explicit internal token.
+            // The bot is a trusted server acting for the customer, so it presents
+            // the app secret as that token; array_merge because `+` keeps the
+            // left-hand value and silently drops the header.
+            $headers = array_merge($this->headers(), [
+                'x-bot-token' => (string) config('whatsapp.app_secret'),
+            ]);
+
+            $response = Http::withHeaders($headers)->timeout(20)
                 ->post($this->base().'/functions/v1/init-payment', $payload);
 
             if ($response->failed()) {
