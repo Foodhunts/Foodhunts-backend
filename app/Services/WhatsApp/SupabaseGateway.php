@@ -288,8 +288,24 @@ class SupabaseGateway implements CatalogGateway
 
     public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
     {
+        // init-payment requires an email for the Paystack transaction and answers
+        // 400 'Missing required fields' without one. The bot only holds a user id.
+        $customer = $this->rest('users', [
+            'select' => 'email',
+            'id' => 'eq.'.$userId,
+            'limit' => 1,
+        ]);
+        $email = $customer[0]['email'] ?? null;
+
+        if (! $email) {
+            Log::warning('whatsapp.payment_link_no_email user='.$userId);
+
+            return null;
+        }
+
         $payload = [
             'user_id' => $userId,
+            'email' => $email,
             'restaurant_id' => $restaurantId,
             'delivery_address_id' => $addressId,
             // init-payment's schema is `cart`, not `items`; unknown keys are
