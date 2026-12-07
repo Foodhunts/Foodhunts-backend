@@ -210,6 +210,19 @@ class ConversationEngine
                 return $this->result('confirm', $cart, $messages, $session);
 
             default:
+                // A second "yes" lands here once the order is done. Re-send the
+                // link that is still open rather than starting over — and never
+                // mint a second Paystack transaction for the same cart.
+                $openLink = $session['payment_link'] ?? null;
+                $openAt = (int) ($session['payment_link_at'] ?? 0);
+
+                if ($openLink && in_array($text, ['yes', 'y', 'card', 'pay', 'link'], true) && (time() - $openAt) < 1800) {
+                    $messages[] = ['type' => 'text', 'body' => 'That link is still valid for another '
+                        .max(1, (int) ceil((1800 - (time() - $openAt)) / 60))." minutes.\n\nPay here: ".$openLink];
+
+                    return $this->result($state, $cart, $messages, $session);
+                }
+
                 $messages[] = ['type' => 'text', 'body' => 'Send "menu" to start an order.'];
 
                 return $this->result('new', [], $messages, $session);
@@ -513,6 +526,8 @@ class ConversationEngine
             $cart,
             $addressId,
             $quote,
+            $session['recipient_name'] ?? null,
+            $session['recipient_phone'] ?? null,
         );
 
         if (! ($result['ok'] ?? false)) {
@@ -545,11 +560,31 @@ class ConversationEngine
             return $this->result('new', [], $messages, $session);
         }
 
+        // One open link per session. Sending "yes" twice used to mint a second
+        // Paystack transaction, and both stayed payable — the cheapest way to
+        // charge a customer twice.
+        $openLink = $session['payment_link'] ?? null;
+        $openAt = (int) ($session['payment_link_at'] ?? 0);
+
+        if ($openLink && (time() - $openAt) < 1800) {
+            $total = $session['quote']['total'] ?? null;
+            $body = $total !== null
+                ? 'Still open — pay here: '.$openLink
+                : 'Still open — pay here: '.$openLink;
+
+            $messages[] = ['type' => 'text', 'body' => 'That link is still valid for another '
+                .max(1, (int) ceil((1800 - (time() - $openAt)) / 60)).' minutes.\n\n'.$body];
+
+            return $this->result('done', [], $messages, $session, ['state' => 'done']);
+        }
+
         $link = $this->catalog->createPaymentLink(
             $userId,
             (string) ($session['restaurant_id'] ?? ''),
             $cart,
             $addressId,
+            $session['recipient_name'] ?? null,
+            $session['recipient_phone'] ?? null,
         );
 
         if (! $link) {
@@ -565,7 +600,11 @@ class ConversationEngine
 
         $messages[] = ['type' => 'text', 'body' => $body];
 
-        return $this->result('done', [], $messages, $session, ['state' => 'done']);
+        return $this->result('done', [], $messages, $session, [
+            'state' => 'done',
+            'payment_link' => $link,
+            'payment_link_at' => time(),
+        ]);
     }
 
     private function cartSummary(array $cart): string

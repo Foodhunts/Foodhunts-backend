@@ -65,6 +65,22 @@ class ProcessWhatsAppMessage implements ShouldQueue
 
         $sessions->save($this->waId, $result['session']);
 
+        // The bot has just promised a human. Nothing else in the system knows,
+        // so the promise is only kept if this alert reaches someone.
+        if (($result['session']['human_handoff'] ?? false) === true) {
+            $support = (string) config('whatsapp.support_number');
+
+            if ($support !== '') {
+                $client->sendText($support, sprintf(
+                    "Handoff: %s asked for a person.\nLast message: %s",
+                    $this->waId,
+                    mb_substr($this->text, 0, 120),
+                ));
+            }
+
+            Log::warning('whatsapp.handoff wa_id='.$this->waId);
+        }
+
         Log::info('whatsapp.handled', ['wa_id' => $this->waId, 'state' => $result['state']]);
     }
 }

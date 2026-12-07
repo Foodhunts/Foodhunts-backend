@@ -48,7 +48,15 @@ interface CatalogGateway
      *
      * @return array{ok:bool,order_id?:string,error?:string}
      */
-    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array;
+    public function payWithWallet(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        array $quote,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): array;
 
     /**
      * Turn a shared pin into a saved address, validating the delivery zone.
@@ -59,5 +67,12 @@ interface CatalogGateway
     public function resolveLocation(string $userId, string $restaurantId, array $pin): array;
 
     /** Create a Paystack checkout for a cart and return the authorisation URL. */
-    public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string;
+    public function createPaymentLink(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): ?string;
 }

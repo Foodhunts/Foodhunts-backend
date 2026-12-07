@@ -90,3 +90,10 @@ Artisan::command('foodhunts:backfill-referral-codes', function (): void {
 Schedule::command('push:send-pending --limit=200')
     ->everyMinute()
     ->withoutOverlapping();
+
+// Proof that the bot can still send. The 7 Dec outage was a valid token with no
+// asset grant, which every read-only check passed; only a send reveals it.
+// No message is delivered: the probe uses a reserved invalid recipient.
+Schedule::command('whatsapp:probe')
+    ->hourly()
+    ->withoutOverlapping();

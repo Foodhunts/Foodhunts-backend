@@ -20,6 +20,11 @@ class FakeCatalog implements CatalogGateway
 
     public ?array $customer = ['user_id' => 'user-1', 'address_id' => 'addr-1'];
 
+    public int $linkCalls = 0;
+
+    /** @var array{0:?string,1:?string}|null */
+    public ?array $linkRecipient = null;
+
     public ?string $link = 'https://checkout.paystack.com/abc';
 
     public string $code = '123456';
@@ -92,8 +97,15 @@ class FakeCatalog implements CatalogGateway
         return $this->balance;
     }
 
-    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array
-    {
+    public function payWithWallet(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        array $quote,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): array {
         $this->walletPayments[] = ['total' => $quote['total'], 'address' => $addressId];
 
         if ($this->walletFails) {
@@ -112,8 +124,17 @@ class FakeCatalog implements CatalogGateway
         return ['ok' => true, 'address_id' => 'addr-pin', 'label' => '12 Chief Road', 'distance_km' => 1.4];
     }
 
-    public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
-    {
+    public function createPaymentLink(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): ?string {
+        $this->linkCalls++;
+        $this->linkRecipient = [$recipientName, $recipientPhone];
+
         return $this->link;
     }
 }
@@ -431,5 +452,33 @@ class ConversationEngineTest extends TestCase
 
         $this->assertSame('confirm', $review['state']);
         $this->assertStringNotContainsString('checkout.paystack.com', $review['messages'][0]['body']);
+    }
+
+    public function test_a_second_yes_reuses_the_open_link_instead_of_minting_another(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+        $first = $engine->handle($review['session'], '2348030000000', 'yes');
+        $second = $engine->handle($first['session'], '2348030000000', 'yes');
+
+        // One Paystack transaction, not two. Both used to stay payable.
+        $this->assertSame(1, $catalog->linkCalls);
+        $this->assertStringContainsString('still valid', $second['messages'][0]['body']);
+        $this->assertStringContainsString($catalog->link, $second['messages'][0]['body']);
+    }
+
+    public function test_the_recipient_travels_with_the_payment_link(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $session = $this->linkedSession($catalog);
+        $session['recipient_name'] = 'Ada Okafor';
+        $session['recipient_phone'] = '2348031234567';
+
+        $review = $engine->handle($session, '2348030000000', 'done');
+        $engine->handle($review['session'], '2348030000000', 'yes');
+
+        $this->assertSame(['Ada Okafor', '2348031234567'], $catalog->linkRecipient);
     }
 }

@@ -188,8 +188,15 @@ class SupabaseGateway implements CatalogGateway
         return isset($rows[0]['balance']) ? (float) $rows[0]['balance'] : null;
     }
 
-    public function payWithWallet(string $userId, string $restaurantId, array $items, string $addressId, array $quote): array
-    {
+    public function payWithWallet(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        array $quote,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): array {
         $lines = array_map(function ($i) {
             $vendor = round((float) $i['price'], 2);
 
@@ -219,6 +226,10 @@ class SupabaseGateway implements CatalogGateway
             'discount_amount' => $quote['discount'] ?? 0,
             'items' => $lines,
             'metadata' => ['source' => 'whatsapp'],
+            // The RPC ignores unknown keys; the column write below is what makes
+            // "order for someone else" real.
+            'recipient_name' => $recipientName,
+            'recipient_phone' => $recipientPhone,
         ];
 
         try {
@@ -238,6 +249,12 @@ class SupabaseGateway implements CatalogGateway
 
             $orderId = (string) ($response->json('order_id') ?? '');
 
+            // create_order_checkout has no recipient concept, so the contact is
+            // written onto the order right after it exists. Best effort only.
+            if ($orderId !== '' && ($recipientName || $recipientPhone)) {
+                $this->attachRecipient($orderId, $recipientName, $recipientPhone);
+            }
+
             // The RPC creates the order but does not open dispatch (that normally
             // happens in process-order), so wake the partner push explicitly.
             if ($orderId !== '') {
@@ -254,6 +271,35 @@ class SupabaseGateway implements CatalogGateway
             Log::warning('whatsapp.wallet_pay_threw', ['error' => $e->getMessage()]);
 
             return ['ok' => false, 'error' => 'checkout_failed'];
+        }
+    }
+
+    /**
+     * Contact details for an order placed on someone else's behalf. The order
+     * exists by now (create_order_checkout returned an id), so this is a plain
+     * column write; a failure is logged and never fails the order.
+     */
+    private function attachRecipient(string $orderId, ?string $name, ?string $phone): void
+    {
+        $payload = array_filter([
+            'recipient_name' => $name !== null ? mb_substr(trim($name), 0, 60) : null,
+            'recipient_phone' => $phone !== null ? mb_substr((string) preg_replace('/\D+/', '', $phone), 0, 15) : null,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        if ($payload === []) {
+            return;
+        }
+
+        try {
+            $response = Http::withHeaders($this->headers())
+                ->timeout(15)
+                ->patch($this->base().'/rest/v1/orders?id=eq.'.rawurlencode($orderId), $payload);
+
+            if ($response->failed()) {
+                Log::warning('whatsapp.recipient_attach_failed status='.$response->status());
+            }
+        } catch (\Throwable $e) {
+            Log::warning('whatsapp.recipient_attach_threw', ['error' => $e->getMessage()]);
         }
     }
 
@@ -286,8 +332,14 @@ class SupabaseGateway implements CatalogGateway
         }
     }
 
-    public function createPaymentLink(string $userId, string $restaurantId, array $items, string $addressId): ?string
-    {
+    public function createPaymentLink(
+        string $userId,
+        string $restaurantId,
+        array $items,
+        string $addressId,
+        ?string $recipientName = null,
+        ?string $recipientPhone = null,
+    ): ?string {
         // init-payment requires an email for the Paystack transaction and answers
         // 400 'Missing required fields' without one. The bot only holds a user id.
         $customer = $this->rest('users', [
@@ -313,6 +365,10 @@ class SupabaseGateway implements CatalogGateway
             // 'cart: Required' — which surfaced to the customer as 'I could not
             // open a payment link'. Prices are sent for comparison only; the
             // function computes the charge itself.
+            ...(($recipientName || $recipientPhone) ? [
+                'recipient_name' => $recipientName,
+                'recipient_phone' => $recipientPhone,
+            ] : []),
             'cart' => array_map(fn ($i) => [
                 'menu_item_id' => $i['menu_item_id'],
                 'name' => $i['name'],

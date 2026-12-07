@@ -15,6 +15,10 @@ return [
 
     'graph_version' => env('WHATSAPP_GRAPH_VERSION', 'v21.0'),
     'phone_number_id' => env('WHATSAPP_PHONE_NUMBER_ID'),
+
+    // Where "talk to a person" alerts land. Internal: this is our own WhatsApp
+    // number, not the customer's.
+    'support_number' => env('WHATSAPP_SUPPORT_NUMBER'),
     'access_token' => env('WHATSAPP_ACCESS_TOKEN'),
 
     // Meta signs every webhook POST with the app secret; without this the
