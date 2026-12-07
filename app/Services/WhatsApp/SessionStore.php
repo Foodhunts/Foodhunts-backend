@@ -88,13 +88,23 @@ class SessionStore
         return true;
     }
 
-    public function recordOutbound(string $waId, string $body): void
+    /**
+     * Record what we actually did, not what we intended.
+     *
+     * This used to write every outbound bubble as if it had been delivered, so
+     * the admin inbox showed whole conversations to numbers that Meta was
+     * rejecting (#131030 on the test number). Support would read a conversation
+     * the customer never saw.
+     */
+    public function recordOutbound(string $waId, string $body, string $status = 'sent', ?string $error = null): void
     {
         Http::withHeaders($this->headers())->timeout(8)
             ->post($this->url('whatsapp_messages'), [[
                 'wa_id' => $waId,
                 'direction' => 'out',
                 'body' => mb_substr($body, 0, 2000),
+                'status' => $status,
+                'error' => $error !== null ? mb_substr($error, 0, 500) : null,
             ]]);
     }
 }

@@ -52,15 +52,43 @@ class ProcessWhatsAppMessage implements ShouldQueue
 
         $result = $engine->handle($session, $this->waId, $this->text, $this->pin);
 
+        $failed = 0;
+
         foreach ($result['messages'] as $message) {
-            match ($message['type'] ?? 'text') {
+            $delivered = (bool) match ($message['type'] ?? 'text') {
                 'buttons' => $client->sendButtons($this->waId, $message['body'], $message['buttons'] ?? []),
                 'list' => $client->sendList($this->waId, $message['body'], $message['button'] ?? 'Choose', $message['rows'] ?? []),
                 'location_request' => $client->requestLocation($this->waId, (string) ($message['body'] ?? 'Share your location')),
                 default => $client->sendText($this->waId, $message['body']),
             };
 
-            $sessions->recordOutbound($this->waId, (string) ($message['body'] ?? ''));
+            // The inbox must reflect reality: a message Meta refused is not a
+            // message the customer read.
+            $sessions->recordOutbound(
+                $this->waId,
+                (string) ($message['body'] ?? ''),
+                $delivered ? 'sent' : 'failed',
+                $delivered ? null : $client->lastError(),
+            );
+
+            if (! $delivered) {
+                $failed++;
+                Log::error('whatsapp.delivery_failed wa_id='.$this->waId.' error='.($client->lastError() ?? 'unknown'));
+            }
+        }
+
+        if ($failed > 0 && $failed === count($result['messages'])) {
+            // Nothing reached the customer. Retrying will not help — the usual
+            // causes are the test-number allow-list (#131030) or a revoked
+            // asset grant (#10) — so fail the job outright instead of spending
+            // the three attempts on sends that cannot succeed.
+            $sessions->save($this->waId, $result['session']);
+
+            $this->fail(new \RuntimeException(
+                'All WhatsApp messages failed to send: '.($client->lastError() ?? 'unknown'),
+            ));
+
+            return;
         }
 
         $sessions->save($this->waId, $result['session']);
