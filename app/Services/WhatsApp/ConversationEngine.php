@@ -80,6 +80,21 @@ class ConversationEngine
             $cart = [];
         }
 
+        // A greeting mid-flow used to fall through to "reply with a number from
+        // the list", which reads as the bot ignoring the person — and worse, it
+        // says a list exists when they may not have seen one. Re-show the step
+        // they are on, and never touch their cart.
+        $greetings = ['hi', 'hello', 'hey', 'hiya', 'good morning', 'good afternoon', 'good evening'];
+
+        if (in_array($text, $greetings, true) && ! in_array($state, ['new', 'audience'], true)) {
+            return $state === 'stores'
+                ? $this->showStores($session, $cart, $messages)
+                : $this->result($state, $cart, [[
+                    'type' => 'text',
+                    'body' => 'Hi — still here, and your order is safe. Reply with your choice, or send "menu" to start over.',
+                ]], $session);
+        }
+
         switch ($state) {
             case 'new':
                 // What the order is for decides what we need next: an order for

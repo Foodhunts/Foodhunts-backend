@@ -481,4 +481,29 @@ class ConversationEngineTest extends TestCase
 
         $this->assertSame(['Ada Okafor', '2348031234567'], $catalog->linkRecipient);
     }
+
+    public function test_a_greeting_mid_flow_re_shows_the_step_instead_of_a_nudge(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $stores = $engine->handle($linked['session'], '2348030000000', '1');
+        $greeted = $engine->handle($stores['session'], '2348030000000', 'hello');
+
+        // Same list again, not "reply with a number from 1 to 8" out of nowhere.
+        $this->assertSame('stores', $greeted['state']);
+        $this->assertStringContainsString('1. Maestro', $greeted['messages'][0]['body']);
+    }
+
+    public function test_a_greeting_during_confirmation_keeps_the_cart(): void
+    {
+        [$engine, $catalog] = $this->engine();
+
+        $review = $engine->handle($this->linkedSession($catalog), '2348030000000', 'done');
+        $greeted = $engine->handle($review['session'], '2348030000000', 'hi');
+
+        $this->assertSame('confirm', $greeted['state']);
+        $this->assertCount(1, $greeted['cart']);
+        $this->assertStringContainsString('still here', $greeted['messages'][0]['body']);
+    }
 }
