@@ -56,6 +56,7 @@ class ProcessWhatsAppMessage implements ShouldQueue
             match ($message['type'] ?? 'text') {
                 'buttons' => $client->sendButtons($this->waId, $message['body'], $message['buttons'] ?? []),
                 'list' => $client->sendList($this->waId, $message['body'], $message['button'] ?? 'Choose', $message['rows'] ?? []),
+                'location_request' => $client->requestLocation($this->waId, (string) ($message['body'] ?? 'Share your location')),
                 default => $client->sendText($this->waId, $message['body']),
             };
 

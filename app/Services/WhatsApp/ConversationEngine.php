@@ -27,6 +27,9 @@ class ConversationEngine
     public function handle(array $session, string $waId, string $input, ?array $pin = null): array
     {
         $text = trim(mb_strtolower($input));
+        // Intent matching wants lowercase; a person's name does not. The raw
+        // text is kept for the only field where casing is visible to a human.
+        $raw = trim($input);
 
         if (in_array($text, ['reset', 'start'], true)) {
             $session = ['state' => 'new', 'cart' => []];
@@ -59,8 +62,6 @@ class ConversationEngine
             }
         }
 
-        \Log::info('whatsapp.place_check city='.($placeCity ?? 'none'));
-
         if ($placeCity !== null && $placeCity !== '') {
             return $this->showStores($session, $session['cart'] ?? [], [], $placeCity);
         }
@@ -81,7 +82,19 @@ class ConversationEngine
 
         switch ($state) {
             case 'new':
-                return $this->showStores($session, $cart, $messages);
+                // What the order is for decides what we need next: an order for
+                // someone else needs their location and their delivery fee, and
+                // a support request should not be dragged through the menu first.
+                return $this->askAudience($session, $cart, $messages);
+
+            case 'audience':
+                return $this->chooseAudience($session, $cart, $text, $messages);
+
+            case 'recipient_name':
+                return $this->takeRecipientName($session, $cart, $raw, $messages);
+
+            case 'recipient_phone':
+                return $this->takeRecipientPhone($session, $cart, $text, $messages);
 
             case 'stores':
                 $options = $session['store_options'] ?? [];
@@ -210,13 +223,15 @@ class ConversationEngine
 
             if ($result['ok'] ?? false) {
                 $user = $result['user'] ?? [];
-                $messages = [['type' => 'text', 'body' => 'Linked. Let\'s get you fed.']];
+                $linked = array_merge($session, [
+                    'user_id' => $user['user_id'] ?? null,
+                    'address_id' => $user['address_id'] ?? null,
+                ]);
 
-                return $this->showStores(
-                    array_merge($session, ['user_id' => $user['user_id'] ?? null, 'address_id' => $user['address_id'] ?? null]),
-                    [],
-                    $messages,
-                );
+                return $this->askAudience($linked, [], [[
+                    'type' => 'text',
+                    'body' => 'Linked. Let\'s get you fed.',
+                ]]);
             }
 
             $remaining = $result['remaining'] ?? null;
@@ -232,6 +247,93 @@ class ConversationEngine
             'type' => 'text',
             'body' => "Welcome to FoodHunts. To connect this WhatsApp number to your account, open the FoodHunts app, go to Profile → Connect WhatsApp, and reply here with the 6-digit code.\n\nAlready linked? Send \"menu\".",
         ]], $session);
+    }
+
+    /**
+     * The first question, before any catalogue. An order for someone else needs
+     * their location and their own delivery fee; a support request should reach
+     * a person without being walked through the menu first.
+     */
+    private function askAudience(array $session, array $cart, array $messages): array
+    {
+        $messages[] = ['type' => 'text', 'body' => implode("\n", [
+            'Who is this order for?',
+            '',
+            '1. Just me',
+            '2. Someone else',
+            '3. Talk to a person',
+        ])];
+
+        return $this->result('audience', $cart, $messages, $session);
+    }
+
+    private function chooseAudience(array $session, array $cart, string $text, array $messages): array
+    {
+        if (in_array($text, ['3', 'human', 'support', 'agent', 'person', 'help'], true)) {
+            $session['human_handoff'] = true;
+
+            $messages[] = ['type' => 'text', 'body' => 'No problem — I have flagged this for our support team and a person will reply here shortly. If you would rather keep ordering, send "menu".'];
+
+            return $this->result('handoff', $cart, $messages, $session);
+        }
+
+        if (in_array($text, ['2', 'someone else', 'someone', 'other', 'gift'], true)) {
+            $session['audience'] = 'other';
+
+            $messages[] = ['type' => 'text', 'body' => 'Who is it for? Send their name.'];
+
+            return $this->result('recipient_name', $cart, $messages, $session);
+        }
+
+        if (in_array($text, ['1', 'me', 'myself', 'just me', 'self'], true)) {
+            $session['audience'] = 'self';
+
+            return $this->showStores($session, $cart, $messages);
+        }
+
+        // Anything else re-asks. A stray keystroke must not silently decide who
+        // the food is for.
+        return $this->askAudience($session, $cart, $messages);
+    }
+
+    private function takeRecipientName(array $session, array $cart, string $text, array $messages): array
+    {
+        $name = trim((string) preg_replace('/\s+/', ' ', strip_tags($text)));
+
+        if (mb_strlen($name) < 2) {
+            $messages[] = ['type' => 'text', 'body' => 'What name should the rider ask for?'];
+
+            return $this->result('recipient_name', $cart, $messages, $session);
+        }
+
+        $session['recipient_name'] = mb_substr($name, 0, 60);
+
+        $messages[] = ['type' => 'text', 'body' => 'Thanks. What phone number should the rider call?'];
+
+        return $this->result('recipient_phone', $cart, $messages, $session);
+    }
+
+    private function takeRecipientPhone(array $session, array $cart, string $text, array $messages): array
+    {
+        $digits = (string) preg_replace('/\D+/', '', $text);
+
+        if (strlen($digits) < 10 || strlen($digits) > 15) {
+            $messages[] = ['type' => 'text', 'body' => 'That does not look like a phone number. Send it with the country code, e.g. 2348012345678.'];
+
+            return $this->result('recipient_phone', $cart, $messages, $session);
+        }
+
+        if (str_starts_with($digits, '0')) {
+            $digits = '234'.substr($digits, 1);
+        }
+
+        $session['recipient_phone'] = $digits;
+
+        $who = (string) ($session['recipient_name'] ?? 'them');
+
+        $messages[] = ['type' => 'location_request', 'body' => 'Now share '.$who.'\'s delivery location — tap the button below.'];
+
+        return $this->showStores($session, $cart, $messages);
     }
 
     private function showStores(array $session, array $cart, array $messages, ?string $city = null): array
@@ -300,7 +402,9 @@ class ConversationEngine
         }
 
         if (! $addressId) {
-            $messages[] = ['type' => 'text', 'body' => 'I need a delivery address first. Add one in the FoodHunts app, then send "menu" here.'];
+            // Ask for the live pin rather than sending the customer back to the
+            // app: the webhook already turns a location reply into an address.
+            $messages[] = ['type' => 'location_request', 'body' => 'I need a delivery location. Tap below to share where you are and I will price the delivery.'];
 
             return $this->result('menu', $cart, $messages, $session);
         }
@@ -322,8 +426,11 @@ class ConversationEngine
             $lines[] = $line['quantity'].'× '.$line['name'].' — ₦'.number_format($line['price'] * $line['quantity'], 2);
         }
         $lines[] = '';
+        // The 6.5% adjustment is already inside every item price, so showing it
+        // as its own line made the customer's arithmetic look wrong: the lines
+        // did not add up to the total. Hidden from the customer only — it is
+        // still computed server-side and still recorded on the order.
         $lines[] = 'Food subtotal: ₦'.number_format((float) $quote['vendor_subtotal'], 2);
-        $lines[] = 'Platform adjustment (6.5%): ₦'.number_format((float) $quote['platform_adjustment_total'], 2);
         $lines[] = 'Service fee (5%): ₦'.number_format((float) $quote['service_fee'], 2);
         $lines[] = 'Delivery: ₦'.number_format((float) $quote['delivery_fee'], 2);
         if (($quote['discount'] ?? 0) > 0) {

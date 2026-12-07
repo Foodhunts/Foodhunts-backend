@@ -161,15 +161,32 @@ class ConversationEngineTest extends TestCase
         $this->assertSame(['000000'], $catalog->redeemCalls);
     }
 
-    public function test_a_valid_code_links_the_account_and_shows_stores(): void
+    public function test_a_valid_code_links_the_account_and_asks_who_the_order_is_for(): void
     {
         [$engine] = $this->engine();
 
         $result = $engine->handle([], '2348030000000', '123456');
 
         $this->assertSame('user-1', $result['session']['user_id']);
-        $this->assertSame('stores', $result['state']);
-        $this->assertStringContainsString('1. Maestro', $result['messages'][1]['body']);
+        $this->assertSame('audience', $result['state']);
+
+        $body = $result['messages'][1]['body'];
+        $this->assertStringContainsString('Who is this order for?', $body);
+        $this->assertStringContainsString('Just me', $body);
+        $this->assertStringContainsString('Someone else', $body);
+        $this->assertStringContainsString('Talk to a person', $body);
+    }
+
+    public function test_choosing_just_me_shows_the_stores(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $picked = $engine->handle($linked['session'], '2348030000000', '1');
+
+        $this->assertSame('stores', $picked['state']);
+        $this->assertSame('self', $picked['session']['audience']);
+        $this->assertStringContainsString('1. Maestro', $picked['messages'][0]['body']);
     }
 
     public function test_picking_a_store_shows_the_menu(): void
@@ -177,11 +194,75 @@ class ConversationEngineTest extends TestCase
         [$engine] = $this->engine();
 
         $linked = $engine->handle([], '2348030000000', '123456');
-        $second = $engine->handle($linked['session'], '2348030000000', '1');
+        $audience = $engine->handle($linked['session'], '2348030000000', '1');
+        $second = $engine->handle($audience['session'], '2348030000000', '1');
 
         $this->assertSame('menu', $second['state']);
         $this->assertSame('store-1', $second['session']['restaurant_id']);
         $this->assertStringContainsString('Jollof', $second['messages'][0]['body']);
+    }
+
+    public function test_ordering_for_someone_else_collects_name_phone_and_location(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $askName = $engine->handle($linked['session'], '2348030000000', '2');
+
+        $this->assertSame('recipient_name', $askName['state']);
+        $this->assertStringContainsString('Who is it for', $askName['messages'][0]['body']);
+
+        $askPhone = $engine->handle($askName['session'], '2348030000000', 'Ada Okafor');
+
+        $this->assertSame('recipient_phone', $askPhone['state']);
+        $this->assertSame('Ada Okafor', $askPhone['session']['recipient_name']);
+
+        $stores = $engine->handle($askPhone['session'], '2348030000000', '08031234567');
+
+        // Local format is normalised, and the location is requested natively
+        // before the catalogue, because delivery is priced to their address.
+        $this->assertSame('2348031234567', $stores['session']['recipient_phone']);
+        $this->assertSame('location_request', $stores['messages'][0]['type']);
+        $this->assertSame('stores', $stores['state']);
+        $this->assertStringContainsString('1. Maestro', $stores['messages'][1]['body']);
+    }
+
+    public function test_a_bad_recipient_phone_is_rejected(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $askName = $engine->handle($linked['session'], '2348030000000', '2');
+        $askPhone = $engine->handle($askName['session'], '2348030000000', 'Ada');
+
+        $result = $engine->handle($askPhone['session'], '2348030000000', '123');
+
+        $this->assertSame('recipient_phone', $result['state']);
+        $this->assertStringContainsString('does not look like a phone number', $result['messages'][0]['body']);
+        $this->assertArrayNotHasKey('recipient_phone', $result['session']);
+    }
+
+    public function test_asking_for_a_person_hands_the_chat_over(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $result = $engine->handle($linked['session'], '2348030000000', '3');
+
+        $this->assertSame('handoff', $result['state']);
+        $this->assertTrue($result['session']['human_handoff']);
+        $this->assertStringContainsString('support team', $result['messages'][0]['body']);
+    }
+
+    public function test_an_unrecognised_answer_re_asks_instead_of_guessing(): void
+    {
+        [$engine] = $this->engine();
+
+        $linked = $engine->handle([], '2348030000000', '123456');
+        $result = $engine->handle($linked['session'], '2348030000000', 'banana');
+
+        $this->assertSame('audience', $result['state']);
+        $this->assertStringContainsString('Who is this order for?', $result['messages'][0]['body']);
     }
 
     public function test_adding_the_same_item_twice_merges_the_quantity(): void
@@ -219,10 +300,11 @@ class ConversationEngineTest extends TestCase
         $result = $engine->handle($session, '2348030000000', 'done');
 
         $this->assertSame('menu', $result['state']);
-        $this->assertStringContainsString('delivery address', $result['messages'][0]['body']);
+        $this->assertSame('location_request', $result['messages'][0]['type']);
+        $this->assertStringContainsString('delivery location', $result['messages'][0]['body']);
     }
 
-    public function test_the_review_shows_both_fees_as_separate_lines(): void
+    public function test_the_review_hides_the_platform_adjustment(): void
     {
         [$engine, $catalog] = $this->engine();
 
@@ -230,11 +312,16 @@ class ConversationEngineTest extends TestCase
 
         $body = $result['messages'][0]['body'];
         $this->assertSame('confirm', $result['state']);
-        $this->assertStringContainsString('Platform adjustment (6.5%): ₦97.50', $body);
+
+        // The 6.5% adjustment is inside every item price. Showing it as its own
+        // line made the customer's arithmetic look wrong, so it is not shown.
+        $this->assertStringNotContainsString('Platform adjustment', $body);
+        $this->assertStringNotContainsString('6.5', $body);
+
+        // What the customer still sees, and it reconciles: 1,500 + 79.88 + 500.
         $this->assertStringContainsString('Service fee (5%): ₦79.88', $body);
         $this->assertStringContainsString('Delivery: ₦500.00', $body);
         $this->assertStringContainsString('Total payable: ₦2,177.38', $body);
-        // Never merged into a single 11.5% charge.
         $this->assertStringNotContainsString('11.5', $body);
         $this->assertNotEmpty($catalog->quoteCalls);
     }
