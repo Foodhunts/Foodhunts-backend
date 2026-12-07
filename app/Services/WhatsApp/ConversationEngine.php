@@ -87,7 +87,10 @@ class ConversationEngine
                 $options = $session['store_options'] ?? [];
                 $index = (int) $text - 1;
                 if (! isset($options[$index])) {
-                    $messages[] = ['type' => 'text', 'body' => 'Please reply with a number from the list, or send "menu" to start again.'];
+                    $messages[] = ['type' => 'text', 'body' => sprintf(
+                        'Please reply with a number from 1 to %d, or send "menu" to start again.',
+                        count($options),
+                    )];
 
                     return $this->result('stores', $cart, $messages, $session);
                 }
@@ -234,6 +237,7 @@ class ConversationEngine
     private function showStores(array $session, array $cart, array $messages, ?string $city = null): array
     {
         $stores = $this->catalog->stores();
+        $heading = 'What are you eating today? Reply with a number:';
 
         // "restaurants in asaba" is a reasonable thing to type; without this the
         // only accepted input was a number from the list.
@@ -252,7 +256,10 @@ class ConversationEngine
             }
 
             $stores = $matched;
-            $messages[] = ['type' => 'text', 'body' => 'Kitchens in '.$city.':'];
+            // One message, not two. The header used to be pushed separately, so
+            // "in asaba" produced an empty "Kitchens in asaba:" bubble followed by
+            // the list — which reads like the bot is repeating itself.
+            $heading = 'Kitchens in '.ucfirst($city).' — what are you eating today? Reply with a number:';
         }
 
         if (empty($stores)) {
@@ -262,7 +269,7 @@ class ConversationEngine
         }
 
         $page = array_slice($stores, 0, max(1, $this->storesPerPage));
-        $lines = ['What are you eating today? Reply with a number:'];
+        $lines = [$heading];
         foreach ($page as $i => $store) {
             $lines[] = ($i + 1).'. '.$store['name'].($store['city'] ? ' — '.$store['city'] : '');
         }
