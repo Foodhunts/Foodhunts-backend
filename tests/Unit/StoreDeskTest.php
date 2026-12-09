@@ -182,6 +182,31 @@ class StoreDeskTest extends TestCase
         $this->assertStringContainsString('preparing', $this->body($result));
     }
 
+    public function test_ready_for_pickup_typed_as_a_sentence_acts_on_the_only_order(): void
+    {
+        [$desk, $gateway] = $this->desk();
+        $order = $this->order('order-1', 'preparing', 'DD333333');
+        $gateway->result = ['ok' => true, 'status' => 'ready_for_pickup'];
+
+        $result = $desk->handle($this->store(), [$order], [], 'ready for pickup');
+
+        $this->assertSame('ready', $gateway->advanceCalls[0]['action']);
+        $this->assertStringContainsString('ready for pickup', mb_strtolower($this->body($result)));
+    }
+
+    public function test_the_ready_reply_does_not_repeat_itself_or_invent_a_code(): void
+    {
+        [$desk, $gateway] = $this->desk();
+        $order = $this->order('order-1', 'preparing', 'DD333333');
+        $gateway->result = ['ok' => true, 'status' => 'ready_for_pickup'];
+
+        $body = $this->body($desk->handle($this->store(), [$order], [], 'ready'));
+
+        $this->assertStringNotContainsString('(ready for pickup)', $body);
+        $this->assertStringNotContainsString('code', mb_strtolower($body));
+        $this->assertStringContainsString('rider', $body);
+    }
+
     public function test_a_reject_asks_for_a_reason_then_records_it(): void
     {
         [$desk, $gateway] = $this->desk();

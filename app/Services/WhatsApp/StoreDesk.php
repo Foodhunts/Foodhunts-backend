@@ -62,7 +62,9 @@ class StoreDesk
         }
 
         $command = $m[1];
-        $argument = trim($m[2]);
+        // "ready for pickup" is what a person types; the filler words are not
+        // an order reference.
+        $argument = trim((string) preg_replace('/\b(for|pickup|pick|up|now|please|order)\b/i', ' ', $m[2]));
 
         return match ($command) {
             'accept', 'accepted', 'confirm' => $this->act($store, $liveOrders, $session, 'accept', $argument, null),
@@ -337,11 +339,15 @@ class StoreDesk
             );
         }
 
+        // "is ready for pickup (ready for pickup)" reads as a bot glitch, and
+        // the platform has no handover code — do not invent one.
+        $label = $this->label($status);
+        $suffix = $label === 'ready for pickup' ? '' : ' ('.$label.')';
+
         return sprintf(
-            '🛍️ Order #%s is ready for pickup (%s). Hand it over with code %s.',
+            '🛍️ Order #%s is ready for pickup%s. Hand it to the rider when they arrive.',
             $order['ref'],
-            $this->label($status),
-            $order['ref'],
+            $suffix,
         );
     }
 
