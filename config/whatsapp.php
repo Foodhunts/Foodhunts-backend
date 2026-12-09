@@ -60,5 +60,10 @@ return [
         // Shared secret for the Supabase row webhook. Empty means the endpoint
         // answers 403 — never "skip the check".
         'hook_secret' => env('WHATSAPP_STORE_HOOK_SECRET'),
+
+        // The FoodHunts WhatsApp number itself. A restaurant row that carries
+        // this number must never be messaged — it would loop cards back into
+        // our own webhook.
+        'business_number' => env('WHATSAPP_BUSINESS_NUMBER', ''),
     ],
 ];

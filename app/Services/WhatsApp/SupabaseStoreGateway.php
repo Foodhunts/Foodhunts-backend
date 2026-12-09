@@ -129,7 +129,9 @@ class SupabaseStoreGateway implements StoreGateway
 
         foreach ($this->restaurants() as $row) {
             $owned = $linkedUser !== null && (string) ($row['owner_id'] ?? '') === $linkedUser;
-            $phone = isset($row['phone_number']) && $this->lastTen((string) $row['phone_number']) === $digits;
+            $storedPhone = isset($row['phone_number']) ? (string) $row['phone_number'] : null;
+            $phone = $this->toWaId($storedPhone) === $waId
+                || ($storedPhone !== null && $this->lastTen($storedPhone) === $digits);
 
             if (! $owned && ! $phone) {
                 continue;
@@ -542,13 +544,71 @@ class SupabaseStoreGateway implements StoreGateway
         }
 
         $phone = $phoneNumber ?? ($restaurant['phone_number'] ?? null);
-        $digits = is_string($phone) ? (string) preg_replace('/\D+/', '', $phone) : '';
+        $waId = $this->toWaId($phone);
 
-        if (strlen($digits) >= 10) {
-            $numbers[] = str_starts_with($digits, '0') ? '234'.substr($digits, 1) : $digits;
+        if ($waId === null) {
+            // A number we cannot turn into something WhatsApp will accept. Say
+            // so loudly and send nothing: an order card carries the customer's
+            // address and phone, and a mis-normalised number delivers that to a
+            // stranger. `store_phone_unusable` is the line to fix the store's
+            // record by.
+            Log::warning(sprintf(
+                'whatsapp.store_phone_unusable store=%s phone=%s',
+                $restaurantId,
+                $this->maskPhone($phone),
+            ));
+        } else {
+            $business = $this->toWaId((string) config('whatsapp.business_number', ''));
+
+            // The bot must never message itself: a restaurant row carrying the
+            // FoodHunts number would otherwise loop cards back into the webhook.
+            if ($business === null || $waId !== $business) {
+                $numbers[] = $waId;
+            }
         }
 
         return array_values(array_unique($numbers));
+    }
+
+    /**
+     * A Nigerian mobile number in any of the shapes a form, a spreadsheet and a
+     * human actually produce — `0803…`, `803…`, `+234 803…`, `234803…`, and a
+     * cell holding two numbers — becomes the `234…` wa_id the Cloud API expects.
+     * Anything else returns null, because guessing wrong messages a stranger.
+     */
+    public function toWaId(?string $phone): ?string
+    {
+        if (! is_string($phone) || trim($phone) === '') {
+            return null;
+        }
+
+        $digits = (string) preg_replace('/\D+/', '', $phone);
+
+        if ($digits === '') {
+            return null;
+        }
+
+        // National significant number: 7/8/9 + 0/1 + 8 digits, with or without
+        // the leading 0 and with or without 234.
+        if (preg_match('/(?:\+?234|0)?([789][01]\d{8})/', $digits, $m) === 1) {
+            return '234'.$m[1];
+        }
+
+        // Already country-coded but not a mobile prefix (a landline, say).
+        if (preg_match('/^234\d{10}$/', $digits) === 1) {
+            return $digits;
+        }
+
+        return null;
+    }
+
+    private function maskPhone(?string $phone): string
+    {
+        $digits = is_string($phone) ? (string) preg_replace('/\D+/', '', $phone) : '';
+
+        return $digits === ''
+            ? 'empty'
+            : 'len='.strlen($digits).' …'.substr($digits, -4);
     }
 
     public function markNotified(string $orderId, array $waIds): void
