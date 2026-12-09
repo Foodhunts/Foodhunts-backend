@@ -256,7 +256,9 @@ class SupabaseStoreGateway implements StoreGateway
         }
 
         $row = $rows[0];
-        $name = trim(((string) ($row['first_name'] ?? '')).' '.((string) ($row['last_name'] ?? '')));
+        // Profiles store padded names; "henry  falolu" reads as a bug on a
+        // kitchen's screen.
+        $name = trim((string) preg_replace('/\s+/', ' ', ((string) ($row['first_name'] ?? '')).' '.((string) ($row['last_name'] ?? ''))));
 
         return [
             'name' => $name !== '' ? $name : null,

@@ -62,7 +62,9 @@ class StoreOrderNotifier
                 continue;
             }
 
-            $body = '🆕 New order #'.$order['ref']."\n".$this->desk->card($order, 5);
+            // The card repeats the ref in its own heading; the kitchen should
+            // read the order number once, then the food.
+            $body = '🆕 New order #'.$order['ref']."\n".$this->desk->card($order, 5, false);
             $buttons = [
                 ['id' => 'ord:'.$order['id'].':accept', 'title' => 'Accept'],
                 ['id' => 'ord:'.$order['id'].':reject', 'title' => 'Reject'],

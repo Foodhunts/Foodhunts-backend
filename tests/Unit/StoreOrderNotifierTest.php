@@ -141,7 +141,10 @@ class StoreOrderNotifierTest extends TestCase
 
         $this->assertSame(1, $stats['sent']);
         $this->assertCount(2, $client->sent);
-        $this->assertStringContainsString('#AA111111', $client->sent[0]['body']);
+        // The order number must appear once: the card's own heading used to
+        // repeat it, which reads as the bot sending the same message twice.
+        $this->assertSame(1, substr_count($client->sent[0]['body'], '#AA111111'));
+        $this->assertStringContainsString('Jollof rice', $client->sent[0]['body']);
         $this->assertSame('accept', explode(':', $client->sent[0]['buttons'][0]['id'])[2]);
         $this->assertSame(['2348030000000', '2348030000009'], $gateway->marked['order-1111-2222']);
         $this->assertCount(2, $sessions->outbound);
