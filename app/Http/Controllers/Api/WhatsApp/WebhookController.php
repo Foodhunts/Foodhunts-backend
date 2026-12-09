@@ -56,6 +56,18 @@ class WebhookController extends Controller
                         ?? $message['interactive']['list_reply']['title']
                         ?? '');
 
+                    // A quick-reply button carries a stable id; its title is
+                    // display copy that can change. Store buttons put the order
+                    // in the id (`ord:<order-id>:accept`), so prefer it — and
+                    // fall back to the title for anything else.
+                    $buttonId = (string) ($message['interactive']['button_reply']['id']
+                        ?? $message['button']['payload']
+                        ?? '');
+
+                    if ($buttonId !== '' && str_starts_with($buttonId, 'ord:')) {
+                        $text = $buttonId;
+                    }
+
                     // A shared pin is a first-class input: the customer does not
                     // have to type an address.
                     $pin = null;

@@ -97,3 +97,11 @@ Schedule::command('push:send-pending --limit=200')
 Schedule::command('whatsapp:probe')
     ->hourly()
     ->withoutOverlapping();
+
+// The restaurant feed. Every minute, any paid order whose kitchen has not been
+// told about it yet gets a WhatsApp card with Accept / Reject / Details. This
+// is the safety net behind the Supabase row webhook, and the only path when no
+// webhook has been configured.
+Schedule::command('whatsapp:notify-stores')
+    ->everyMinute()
+    ->withoutOverlapping();

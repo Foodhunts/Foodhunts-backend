@@ -35,4 +35,30 @@ return [
     'cart_ttl_minutes' => (int) env('WHATSAPP_CART_TTL_MINUTES', 45),
     'max_items_per_order' => (int) env('WHATSAPP_MAX_ITEMS', 20),
     'stores_per_page' => (int) env('WHATSAPP_STORES_PER_PAGE', 8),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Restaurant side
+    |--------------------------------------------------------------------------
+    |
+    | Paid orders are announced to the kitchen, which pushes them along its own
+    | lifecycle from the chat. The live Supabase enum today has no "ready"
+    | state, so ready_statuses is tried in order and a value the platform
+    | rejects falls through to the next; if none land, the desk records a
+    | "Ready for pickup" note on the order timeline instead of inventing a
+    | status the customer app cannot render.
+    |
+    */
+    'stores' => [
+        'notify' => filter_var(env('WHATSAPP_NOTIFY_STORES', true), FILTER_VALIDATE_BOOL),
+        'lookback_minutes' => (int) env('WHATSAPP_STORE_ORDER_LOOKBACK', 180),
+        'batch' => (int) env('WHATSAPP_STORE_ORDER_BATCH', 20),
+        'ready_statuses' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('WHATSAPP_STORE_READY_STATUSES', 'ready_for_pickup,ready')),
+        ))),
+        // Shared secret for the Supabase row webhook. Empty means the endpoint
+        // answers 403 — never "skip the check".
+        'hook_secret' => env('WHATSAPP_STORE_HOOK_SECRET'),
+    ],
 ];

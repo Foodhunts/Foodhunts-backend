@@ -1,0 +1,126 @@
+<?php
+
+namespace App\Services\WhatsApp;
+
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Tells the kitchen about a paid order.
+ *
+ * The order itself is created by the platform's payment path, so this does not
+ * hook order creation — it sweeps for paid orders that no store number has been
+ * told about yet, which means a store that links its number late still receives
+ * the orders still waiting (within the lookback window).
+ *
+ * Idempotency lives on the order (`metadata.whatsapp_store.sent_at`), not in
+ * memory: the sweep runs every minute and must never double-message a kitchen.
+ */
+class StoreOrderNotifier
+{
+    public function __construct(
+        private readonly StoreGateway $gateway,
+        private readonly StoreDesk $desk,
+        private readonly WhatsAppClient $client,
+        private readonly SessionStore $sessions,
+    ) {}
+
+    /**
+     * @return array{sent:int,skipped:int,failed:int}
+     */
+    public function run(int $limit = 20, ?string $onlyOrderId = null): array
+    {
+        $stats = ['sent' => 0, 'skipped' => 0, 'failed' => 0];
+
+        if (! config('whatsapp.stores.notify', true)) {
+            return $stats;
+        }
+
+        foreach ($this->gateway->pendingForNotification($limit) as $order) {
+            if ($onlyOrderId !== null && $onlyOrderId !== $order['id']) {
+                continue;
+            }
+
+            if (($order['status'] ?? '') !== 'pending') {
+                $stats['skipped']++;
+
+                continue;
+            }
+
+            $numbers = $this->gateway->storeNumbers(
+                (string) $order['restaurant_id'],
+                $order['restaurant_phone'] ?? null,
+            );
+
+            if ($numbers === []) {
+                // Not stamped: the store may link its number in a minute and
+                // still get the order. This is the one skip worth a log line,
+                // because it is the difference between "bot is broken" and
+                // "this kitchen has no WhatsApp number on file".
+                $stats['skipped']++;
+                Log::warning("whatsapp.store_notify_no_number order={$order['ref']} store={$order['restaurant_id']} name=".($order['restaurant_name'] ?? ''));
+
+                continue;
+            }
+
+            $body = '🆕 New order #'.$order['ref']."\n".$this->desk->card($order, 5);
+            $buttons = [
+                ['id' => 'ord:'.$order['id'].':accept', 'title' => 'Accept'],
+                ['id' => 'ord:'.$order['id'].':reject', 'title' => 'Reject'],
+                ['id' => 'ord:'.$order['id'].':details', 'title' => 'Full details'],
+            ];
+
+            $deliveredTo = [];
+            foreach ($numbers as $waId) {
+                $sent = $this->client->sendButtons($waId, $this->clip($body), $buttons);
+
+                $this->sessions->recordOutbound(
+                    $waId,
+                    $this->clip($body),
+                    $sent ? 'sent' : 'failed',
+                    $sent ? null : $this->client->lastError(),
+                );
+
+                if ($sent) {
+                    $deliveredTo[] = $waId;
+                } else {
+                    $error = (string) ($this->client->lastError() ?? 'unknown');
+
+                    // 131047: the store has not messaged in 24 hours, so Meta
+                    // refuses a business-initiated message without an approved
+                    // utility template. Name it, because "send failed" would
+                    // send someone hunting the token.
+                    if (str_contains($error, '131047') || str_contains(mb_strtolower($error), 're-engagement')) {
+                        Log::warning("whatsapp.store_cold_number order={$order['ref']} wa={$waId} — outside the 24h window; a utility template is required");
+                    } else {
+                        Log::error("whatsapp.store_notify_send_failed order={$order['ref']} wa={$waId} error={$error}");
+                    }
+                }
+            }
+
+            if ($deliveredTo === []) {
+                // Nothing reached the kitchen. Leave the order unstamped so the
+                // next sweep retries once the transport is healthy again.
+                $stats['failed']++;
+
+                continue;
+            }
+
+            $this->gateway->markNotified((string) $order['id'], $deliveredTo);
+            $stats['sent']++;
+
+            Log::info("whatsapp.store_notified order={$order['ref']} store=".($order['restaurant_name'] ?? '').' recipients='.count($deliveredTo));
+        }
+
+        return $stats;
+    }
+
+    /** Interactive bodies are capped at 1024 characters by the Cloud API. */
+    private function clip(string $body): string
+    {
+        if (mb_strlen($body) <= 1000) {
+            return $body;
+        }
+
+        return mb_substr($body, 0, 960)."\n…open DETAILS for the rest.";
+    }
+}

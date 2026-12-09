@@ -20,11 +20,12 @@ use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\PublicApi\BuyForMeController as PublicBuyForMeController;
 use App\Http\Controllers\Api\PublicRestaurantController;
 use App\Http\Controllers\Api\PushTokenController;
-use App\Http\Controllers\Api\ReviewController;
-use App\Http\Controllers\Api\WhatsApp\WebhookController as WhatsAppWebhookController;
 use App\Http\Controllers\Api\Restaurant\RestaurantOrderController;
+use App\Http\Controllers\Api\ReviewController;
 use App\Http\Controllers\Api\Rider\DeliveryController;
 use App\Http\Controllers\Api\Rider\RiderController;
+use App\Http\Controllers\Api\WhatsApp\StoreOrderHookController;
+use App\Http\Controllers\Api\WhatsApp\WebhookController as WhatsAppWebhookController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', HealthController::class);
@@ -35,6 +36,12 @@ Route::get('/feature-flags', [FeatureFlagController::class, 'index']);
 Route::prefix('whatsapp')->group(function () {
     Route::get('/webhook', [WhatsAppWebhookController::class, 'verify']);
     Route::post('/webhook', [WhatsAppWebhookController::class, 'receive']);
+
+    // Order-created hook for the restaurant feed: Supabase's row webhook (or a
+    // cron curl) asks for a kitchen to be told now instead of at the next
+    // minute. Shared-secret auth; 403 when the secret is unset.
+    Route::post('/store-orders', StoreOrderHookController::class)
+        ->middleware('throttle:60,1');
 });
 
 Route::get('/public/buy-for-me/{token}', [PublicBuyForMeController::class, 'show']);
