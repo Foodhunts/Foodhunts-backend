@@ -12,6 +12,7 @@ enum MediaCategory: string
     case MenuImage = 'menu_image';
     case MenuItemImage = 'menu_item_image';
     case PromotionImage = 'promotion_image';
+    case RestaurantClip = 'restaurant_clip';
     case RestaurantKyc = 'restaurant_kyc';
     case OwnerNationalId = 'owner_national_id';
 
@@ -32,6 +33,7 @@ enum MediaCategory: string
     public function allowedContentTypes(): array
     {
         return match ($this) {
+            self::RestaurantClip => ['video/mp4', 'video/quicktime'],
             self::RestaurantKyc, self::OwnerNationalId => [
                 'application/pdf',
                 'image/jpeg',
@@ -44,9 +46,11 @@ enum MediaCategory: string
 
     public function maxBytes(): int
     {
-        $configKey = $this->isPublic()
-            ? 'media.limits.public_image_kb'
-            : 'media.limits.private_document_kb';
+        $configKey = match ($this) {
+            self::RestaurantClip => 'media.limits.public_video_kb',
+            self::RestaurantKyc, self::OwnerNationalId => 'media.limits.private_document_kb',
+            default => 'media.limits.public_image_kb',
+        };
 
         return (int) config($configKey) * 1024;
     }

@@ -25,6 +25,8 @@ final class MediaObjectKeyGenerator
             'image/png' => 'png',
             'image/webp' => 'webp',
             'application/pdf' => 'pdf',
+            'video/mp4' => 'mp4',
+            'video/quicktime' => 'mp4',
             default => throw new InvalidMediaObjectKeyException('Unsupported media content type.'),
         };
 
@@ -37,6 +39,7 @@ final class MediaObjectKeyGenerator
             MediaCategory::MenuImage => $this->relatedRestaurantPath($context, 'menus', $filename),
             MediaCategory::MenuItemImage => $this->relatedRestaurantPath($context, 'menu-items', $filename),
             MediaCategory::PromotionImage => $this->promotionPath($context, $filename),
+            MediaCategory::RestaurantClip => $this->restaurantPath($context, 'clips', $filename),
             MediaCategory::RestaurantKyc => $this->privateRestaurantPath($context, 'kyc', $filename),
             MediaCategory::OwnerNationalId => $this->privateRestaurantPath($context, 'owner-id', $filename),
         };
@@ -73,7 +76,7 @@ final class MediaObjectKeyGenerator
             }
 
             $kind = $segments[$offset + 2] ?? '';
-            if (in_array($kind, ['logo', 'headers', 'covers', 'kyc', 'owner-id'], true)) {
+            if (in_array($kind, ['logo', 'headers', 'covers', 'clips', 'kyc', 'owner-id'], true)) {
                 return count($segments) === $offset + 4
                     && self::isUuidFilename($segments[$offset + 3]);
             }
@@ -159,7 +162,7 @@ final class MediaObjectKeyGenerator
     private static function isUuidFilename(string $value): bool
     {
         return (bool) preg_match(
-            '/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp|pdf)$/i',
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(jpg|png|webp|pdf|mp4)$/i',
             $value,
         );
     }

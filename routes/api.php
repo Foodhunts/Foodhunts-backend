@@ -213,5 +213,6 @@ Route::middleware('supabase.identity')
     ->group(function (): void {
         Route::post('/media/logo', [RestaurantMediaController::class, 'logo']);
         Route::post('/media/cover', [RestaurantMediaController::class, 'cover']);
+        Route::post('/media/clip', [RestaurantMediaController::class, 'clip']);
         Route::post('/menu-items/{menuItem}/media', [RestaurantMediaController::class, 'menuItemImage']);
     });

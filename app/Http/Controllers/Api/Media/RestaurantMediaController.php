@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\Media;
 use App\Auth\SupabaseIdentity;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Media\UploadMenuItemImageRequest;
+use App\Http\Requests\Media\UploadRestaurantClipRequest;
 use App\Http\Requests\Media\UploadRestaurantCoverRequest;
 use App\Http\Requests\Media\UploadRestaurantLogoRequest;
 use App\Models\MenuItem;
@@ -74,6 +75,52 @@ final class RestaurantMediaController extends Controller
         );
     }
 
+    /**
+     * Upload a restaurant clip to R2. Returns the object key and its public URL;
+     * the app inserts the restaurant_clips row itself (RLS owns that table) and
+     * then calls publish_restaurant_clip, which accepts an absolute URL as proof
+     * that the object lives on R2 rather than in Supabase Storage.
+     */
+    public function clip(UploadRestaurantClipRequest $request, Restaurant|string $restaurant): JsonResponse
+    {
+        $restaurant = $this->resolveRestaurant($restaurant);
+        abort_unless($this->policy->updateRestaurantMedia($this->identity($request), $restaurant), 403);
+
+        try {
+            $file = $request->file('file');
+            if (! $file instanceof UploadedFile) {
+                return response()->json(['message' => 'A video file is required.'], 422);
+            }
+
+            $stored = $this->media->storeClip($restaurant, $file);
+
+            return response()->json([
+                'data' => [
+                    'field' => 'video_url',
+                    'key' => $stored->objectKey,
+                    'url' => $stored->url,
+                    'content_type' => $stored->contentType,
+                    'size' => $stored->size,
+                ],
+            ], 201);
+        } catch (MediaConfigurationException) {
+            return response()->json([
+                'message' => 'Media storage is not enabled or configured.',
+                'code' => 'MEDIA_STORAGE_UNAVAILABLE',
+            ], 503);
+        } catch (MediaStorageException) {
+            return response()->json([
+                'message' => 'The clip could not be uploaded.',
+                'code' => 'MEDIA_UPLOAD_FAILED',
+            ], 422);
+        } catch (Throwable) {
+            return response()->json([
+                'message' => 'The clip could not be uploaded.',
+                'code' => 'MEDIA_UPLOAD_FAILED',
+            ], 502);
+        }
+    }
+
     private function resolveRestaurant(Restaurant|string $restaurant): Restaurant
     {
         return $restaurant instanceof Restaurant
@@ -81,7 +128,7 @@ final class RestaurantMediaController extends Controller
             : Restaurant::query()->findOrFail($restaurant);
     }
 
-    private function identity(UploadRestaurantLogoRequest|UploadRestaurantCoverRequest|UploadMenuItemImageRequest $request): SupabaseIdentity
+    private function identity(UploadRestaurantLogoRequest|UploadRestaurantCoverRequest|UploadMenuItemImageRequest|UploadRestaurantClipRequest $request): SupabaseIdentity
     {
         $identity = $request->attributes->get(SupabaseIdentity::REQUEST_ATTRIBUTE);
         abort_unless($identity instanceof SupabaseIdentity, 401);

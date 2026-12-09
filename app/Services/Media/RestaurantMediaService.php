@@ -58,6 +58,27 @@ class RestaurantMediaService
         );
     }
 
+    /**
+     * Store a restaurant clip on R2. Unlike logo/cover/menu images this does not
+     * write a column: the clip row lives in Supabase (restaurant_clips) and is
+     * inserted by the app, which then publishes it through publish_restaurant_clip.
+     * The caller gets the object key and its public URL.
+     */
+    public function storeClip(Restaurant $restaurant, UploadedFile $file): StoredMedia
+    {
+        $stored = $this->storage->store(
+            MediaCategory::RestaurantClip,
+            MediaObjectContext::restaurant((string) $restaurant->getKey()),
+            $file,
+        );
+
+        if (! is_string($stored->url)) {
+            throw new MediaStorageException('Public media storage returned no public URL.');
+        }
+
+        return $stored;
+    }
+
     private function storeAndUpdate(
         object $model,
         MediaCategory $category,
