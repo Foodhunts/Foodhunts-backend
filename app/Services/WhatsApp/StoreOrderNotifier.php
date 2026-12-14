@@ -75,6 +75,19 @@ class StoreOrderNotifier
             foreach ($numbers as $waId) {
                 $sent = $this->client->sendButtons($waId, $this->clip($body), $buttons);
 
+                if (! $sent && $this->isColdNumber((string) ($this->client->lastError() ?? ''))) {
+                    // Outside the 24-hour window Meta refuses free-form text.
+                    // That is the normal state for a kitchen that has never
+                    // messaged the bot, so it is not an error — it is what
+                    // templates exist for. No linking, no opt-in: the number
+                    // on the restaurant record is the identity.
+                    $sent = $this->client->sendTemplate($waId, 'store_new_order', [
+                        (string) $order['ref'],
+                        (string) ($order['restaurant_name'] ?? 'your store'),
+                        '₦'.number_format((float) ($order['total'] ?? 0)),
+                    ]);
+                }
+
                 $this->sessions->recordOutbound(
                     $waId,
                     $this->clip($body),
@@ -124,5 +137,21 @@ class StoreOrderNotifier
         }
 
         return mb_substr($body, 0, 960)."\n…open DETAILS for the rest.";
+    }
+
+    /**
+     * 131047 / "re-engagement": the recipient has not written to us in 24h,
+     * so only a template may be sent. Matched loosely because Meta words it
+     * differently across API versions.
+     */
+    private function isColdNumber(string $error): bool
+    {
+        if ($error === '') {
+            return false;
+        }
+
+        return str_contains($error, '131047')
+            || str_contains(mb_strtolower($error), 're-engagement')
+            || str_contains(mb_strtolower($error), '24 hour');
     }
 }
