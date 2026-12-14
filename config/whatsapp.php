@@ -66,6 +66,17 @@ return [
         // answers 403 — never "skip the check".
         'hook_secret' => env('WHATSAPP_STORE_HOOK_SECRET'),
 
+        // People who call the rider: told about every paid order with the
+        // customer and restaurant numbers, so a rider can be lined up before
+        // the kitchen has even opened the app.
+        'dispatch' => [
+            'numbers' => array_values(array_filter(array_map(
+                static fn (string $n): string => (string) preg_replace('/\D+/', '', $n),
+                explode(',', (string) env('WHATSAPP_DISPATCH_NUMBERS', '+2348145467121,+2348087356498,+2348168976367,+2348076346745')),
+            ))),
+            'template' => env('WHATSAPP_DISPATCH_TEMPLATE', 'dispatch_order_alert'),
+        ],
+
         // Utility template used when a store's number is outside the 24-hour
         // window. Carries Accept / Details quick replies so a kitchen can work
         // the order straight from the notification without opening the app.

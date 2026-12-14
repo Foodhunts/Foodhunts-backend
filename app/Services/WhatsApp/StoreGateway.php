@@ -55,4 +55,13 @@ interface StoreGateway
 
     /** Stamp the order so a minute-by-minute sweep cannot send it twice. */
     public function markNotified(string $orderId, array $waIds): void;
+
+    /**
+     * Stamp the order once the dispatch numbers have been told. Kept separate
+     * from the store stamp: a kitchen that cannot be reached must not silence
+     * the people who call the rider.
+     *
+     * @param  array<int, string>  $waIds
+     */
+    public function markDispatchNotified(string $orderId, array $waIds): void;
 }

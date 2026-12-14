@@ -112,6 +112,8 @@ class StoreOrderNotifier
                 }
             }
 
+            $this->notifyDispatch($order);
+
             if ($deliveredTo === []) {
                 // Nothing reached the kitchen. Leave the order unstamped so the
                 // next sweep retries once the transport is healthy again.
@@ -139,6 +141,60 @@ class StoreOrderNotifier
         return mb_substr($body, 0, 960)."\n…open DETAILS for the rest.";
     }
 
+    /**
+     * Tell the dispatch numbers about a paid order — customer and restaurant
+     * phones included, so a rider can be lined up early. Best effort: this
+     * never blocks or fails the order, and it is stamped separately from the
+     * store stamp so an unreachable kitchen cannot silence it.
+     */
+    private function notifyDispatch(array $order): void
+    {
+        $metadata = is_array($order['metadata'] ?? null) ? $order['metadata'] : [];
+
+        if (isset($metadata['whatsapp_dispatch']['sent_at'])) {
+            return;
+        }
+
+        $numbers = (array) config('whatsapp.stores.dispatch.numbers', []);
+
+        if ($numbers === []) {
+            return;
+        }
+
+        $restaurantPhone = (string) ($order['restaurant_phone'] ?? 'n/a');
+        $customerPhone = (string) (($order['customer']['phone'] ?? null) ?: 'n/a');
+        $restaurantName = (string) ($order['restaurant_name'] ?? 'FoodHunts');
+        $total = '₦'.number_format((float) ($order['total'] ?? 0));
+
+        $text = 'New order #'.$order['ref'].' at '.$restaurantName
+            ."\nRestaurant phone: ".$restaurantPhone
+            ."\nCustomer phone: ".$customerPhone
+            ."\nTotal: ".$total
+            ."\n\nAlert a rider now.";
+
+        $template = (string) config('whatsapp.stores.dispatch.template', 'dispatch_order_alert');
+        $params = [(string) $order['ref'], $restaurantName, $restaurantPhone, $customerPhone, $total];
+
+        $told = [];
+
+        foreach ($numbers as $waId) {
+            $sent = $this->client->sendText((string) $waId, $text);
+
+            if (! $sent) {
+                $sent = $this->client->sendTemplate((string) $waId, $template, $params);
+            }
+
+            if ($sent) {
+                $told[] = (string) $waId;
+            } else {
+                Log::error('whatsapp.dispatch_alert_failed wa='.$waId.' order='.$order['ref'].' error='.($this->client->lastError() ?? 'unknown'));
+            }
+        }
+
+        if ($told !== []) {
+            $this->gateway->markDispatchNotified((string) $order['id'], $told);
+        }
+    }
     /**
      * 131047 / "re-engagement": the recipient has not written to us in 24h,
      * so only a template may be sent. Matched loosely because Meta words it

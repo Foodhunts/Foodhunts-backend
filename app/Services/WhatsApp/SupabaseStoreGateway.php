@@ -635,4 +635,25 @@ class SupabaseStoreGateway implements StoreGateway
             Log::error("whatsapp.store_mark_notified_failed order={$orderId} status={$response['status']}");
         }
     }
+
+    public function markDispatchNotified(string $orderId, array $waIds): void
+    {
+        $rows = $this->get('orders', [
+            'select' => 'metadata',
+            'id' => 'eq.'.$orderId,
+            'limit' => 1,
+        ]);
+
+        $metadata = is_array($rows[0]['metadata'] ?? null) ? $rows[0]['metadata'] : [];
+        $metadata['whatsapp_dispatch'] = [
+            'sent_at' => now()->toIso8601String(),
+            'wa_ids' => array_values($waIds),
+        ];
+
+        $response = $this->patch('orders', ['id' => 'eq.'.$orderId], ['metadata' => $metadata]);
+
+        if (! $response['ok']) {
+            Log::error("whatsapp.dispatch_mark_failed order={$orderId} status={$response['status']}");
+        }
+    }
 }
