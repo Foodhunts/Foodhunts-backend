@@ -81,7 +81,7 @@ class StoreOrderNotifier
                     // messaged the bot, so it is not an error — it is what
                     // templates exist for. No linking, no opt-in: the number
                     // on the restaurant record is the identity.
-                    $sent = $this->client->sendTemplate($waId, 'store_new_order', [
+                    $sent = $this->client->sendTemplate($waId, (string) config('whatsapp.stores.template', 'store_new_order_v2'), [
                         (string) $order['ref'],
                         (string) ($order['restaurant_name'] ?? 'your store'),
                         '₦'.number_format((float) ($order['total'] ?? 0)),

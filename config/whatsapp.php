@@ -66,6 +66,11 @@ return [
         // answers 403 — never "skip the check".
         'hook_secret' => env('WHATSAPP_STORE_HOOK_SECRET'),
 
+        // Utility template used when a store's number is outside the 24-hour
+        // window. Carries Accept / Details quick replies so a kitchen can work
+        // the order straight from the notification without opening the app.
+        'template' => env('WHATSAPP_STORE_ORDER_TEMPLATE', 'store_new_order_v2'),
+
         // The FoodHunts WhatsApp number itself. A restaurant row that carries
         // this number must never be messaged — it would loop cards back into
         // our own webhook.
