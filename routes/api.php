@@ -21,6 +21,7 @@ use App\Http\Controllers\Api\PublicApi\BuyForMeController as PublicBuyForMeContr
 use App\Http\Controllers\Api\PublicRestaurantController;
 use App\Http\Controllers\Api\PushTokenController;
 use App\Http\Controllers\Api\ReviewController;
+use App\Http\Controllers\Api\WhatsApp\StoreOrderNotificationController;
 use App\Http\Controllers\Api\WhatsApp\WebhookController as WhatsAppWebhookController;
 use App\Http\Controllers\Api\Restaurant\RestaurantOrderController;
 use App\Http\Controllers\Api\Rider\DeliveryController;
@@ -35,6 +36,10 @@ Route::get('/feature-flags', [FeatureFlagController::class, 'index']);
 Route::prefix('whatsapp')->group(function () {
     Route::get('/webhook', [WhatsAppWebhookController::class, 'verify']);
     Route::post('/webhook', [WhatsAppWebhookController::class, 'receive']);
+
+    // Server-to-server: tell a store about a new order on the phone number it
+    // already has on file. Guarded by X-Internal-Token, not a user session.
+    Route::post('/store-order', StoreOrderNotificationController::class);
 });
 
 Route::get('/public/buy-for-me/{token}', [PublicBuyForMeController::class, 'show']);

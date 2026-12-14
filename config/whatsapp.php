@@ -21,6 +21,11 @@ return [
     'support_number' => env('WHATSAPP_SUPPORT_NUMBER'),
     'access_token' => env('WHATSAPP_ACCESS_TOKEN'),
 
+    // Language the approved templates were created in, and the shared secret the
+    // orders pipeline uses to call /api/whatsapp/store-order server-to-server.
+    'template_language' => env('WHATSAPP_TEMPLATE_LANGUAGE', 'en_US'),
+    'internal_token' => env('WHATSAPP_INTERNAL_TOKEN'),
+
     // Meta signs every webhook POST with the app secret; without this the
     // endpoint is an open door that can spend money.
     'app_secret' => env('WHATSAPP_APP_SECRET'),
