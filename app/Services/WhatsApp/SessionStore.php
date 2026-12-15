@@ -96,7 +96,7 @@ class SessionStore
      * rejecting (#131030 on the test number). Support would read a conversation
      * the customer never saw.
      */
-    public function recordOutbound(string $waId, string $body, string $status = 'sent', ?string $error = null): void
+    public function recordOutbound(string $waId, string $body, string $status = 'sent', ?string $error = null, ?string $messageId = null): void
     {
         Http::withHeaders($this->headers())->timeout(8)
             ->post($this->url('whatsapp_messages'), [[
@@ -105,6 +105,24 @@ class SessionStore
                 'body' => mb_substr($body, 0, 2000),
                 'status' => $status,
                 'error' => $error !== null ? mb_substr($error, 0, 500) : null,
+                'wa_message_id' => $messageId,
             ]]);
+    }
+
+    /**
+     * Meta's status webhook: sent → delivered → read, or failed with a reason.
+     * Keyed by the wamid we stored when the send was accepted.
+     */
+    public function recordStatus(string $messageId, string $status, ?string $error = null): void
+    {
+        if ($messageId === '') {
+            return;
+        }
+
+        Http::withHeaders($this->headers())->timeout(8)
+            ->patch($this->url('whatsapp_messages').'?wa_message_id=eq.'.urlencode($messageId), [
+                'status' => $status,
+                'error' => $error !== null ? mb_substr($error, 0, 500) : null,
+            ]);
     }
 }

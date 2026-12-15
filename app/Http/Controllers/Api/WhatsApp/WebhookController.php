@@ -99,6 +99,25 @@ class WebhookController extends Controller
 
                     ProcessWhatsAppMessage::dispatch($waId, $text, $pin);
                 }
+
+                // Delivery receipts. Without these every outbound row stayed
+                // at "sent" forever, so "did it arrive?" had no answer in the
+                // data — which is how a delivered message got reported as lost.
+                foreach ($change['value']['statuses'] ?? [] as $status) {
+                    $wamid = (string) ($status['id'] ?? '');
+                    $state = (string) ($status['status'] ?? '');
+
+                    if ($wamid === '' || $state === '') {
+                        continue;
+                    }
+
+                    $errors = $status['errors'] ?? [];
+                    $reason = is_array($errors) && isset($errors[0])
+                        ? trim(((string) ($errors[0]['title'] ?? '')).' '.((string) ($errors[0]['error_data']['details'] ?? $errors[0]['message'] ?? '')))
+                        : null;
+
+                    $sessions->recordStatus($wamid, $state, $reason !== '' ? $reason : null);
+                }
             }
         }
 

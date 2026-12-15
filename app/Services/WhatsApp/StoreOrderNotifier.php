@@ -93,6 +93,7 @@ class StoreOrderNotifier
                     $this->clip($body),
                     $sent ? 'sent' : 'failed',
                     $sent ? null : $this->client->lastError(),
+                    $sent ? $this->client->lastMessageId() : null,
                 );
 
                 if ($sent) {
