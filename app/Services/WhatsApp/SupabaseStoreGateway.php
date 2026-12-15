@@ -127,6 +127,12 @@ class SupabaseStoreGateway implements StoreGateway
         $linkedUser = $this->linkedUserId($waId);
         $digits = $this->lastTen($waId);
 
+        // One number can serve several kitchens (a shared manager phone, a
+        // group of stores on the same line). Returning the first match made
+        // "Accept" answer "I could not find that order for <other store>",
+        // so collect every match and let a live order break the tie.
+        $candidates = [];
+
         foreach ($this->restaurants() as $row) {
             $owned = $linkedUser !== null && (string) ($row['owner_id'] ?? '') === $linkedUser;
             $storedPhone = isset($row['phone_number']) ? (string) $row['phone_number'] : null;
@@ -137,7 +143,7 @@ class SupabaseStoreGateway implements StoreGateway
                 continue;
             }
 
-            return [
+            $candidates[] = [
                 'id' => (string) $row['id'],
                 'name' => (string) $row['name'],
                 'city' => $row['city'] ?? null,
@@ -145,7 +151,21 @@ class SupabaseStoreGateway implements StoreGateway
             ];
         }
 
-        return null;
+        if ($candidates === []) {
+            return null;
+        }
+
+        if (count($candidates) === 1) {
+            return $candidates[0];
+        }
+
+        foreach ($candidates as $candidate) {
+            if ($this->liveOrders($candidate['id']) !== []) {
+                return $candidate;
+            }
+        }
+
+        return $candidates[0];
     }
 
     private function linkedUserId(string $waId): ?string
