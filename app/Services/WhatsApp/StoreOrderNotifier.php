@@ -185,6 +185,14 @@ class StoreOrderNotifier
                 $sent = $this->client->sendTemplate((string) $waId, $template, $params);
             }
 
+            $this->sessions->recordOutbound(
+                (string) $waId,
+                'dispatch alert #'.$order['ref'],
+                $sent ? 'sent' : 'failed',
+                $sent ? null : $this->client->lastError(),
+                $sent ? $this->client->lastMessageId() : null,
+            );
+
             if ($sent) {
                 $told[] = (string) $waId;
             } else {
