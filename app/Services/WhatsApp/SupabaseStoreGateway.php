@@ -193,6 +193,37 @@ class SupabaseStoreGateway implements StoreGateway
 
     // ── Orders ─────────────────────────────────────────────────────────────
 
+    /** The kitchen that owns an order — the deterministic answer to "whose desk is this?". */
+    public function restaurantIdForOrder(string $orderId): ?string
+    {
+        $rows = $this->get('orders', [
+            'select' => 'id,restaurant_id',
+            'id' => 'eq.'.$orderId,
+            'limit' => 1,
+        ]);
+
+        $id = $rows[0]['restaurant_id'] ?? null;
+
+        return $id !== null ? (string) $id : null;
+    }
+
+    /** A store by id, in the same shape storeForWaId() returns. */
+    public function storeById(string $restaurantId): ?array
+    {
+        foreach ($this->restaurants() as $row) {
+            if ((string) $row['id'] === $restaurantId) {
+                return [
+                    'id' => (string) $row['id'],
+                    'name' => (string) $row['name'],
+                    'city' => $row['city'] ?? null,
+                    'phone_number' => $row['phone_number'] ?? null,
+                ];
+            }
+        }
+
+        return null;
+    }
+
     public function liveOrders(string $restaurantId): array
     {
         $rows = $this->get('orders', [

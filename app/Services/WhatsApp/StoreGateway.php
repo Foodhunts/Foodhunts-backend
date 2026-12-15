@@ -22,6 +22,13 @@ interface StoreGateway
      */
     public function storeForWaId(string $waId): ?array;
 
+    /** Kitchen that owns an order id (button payloads carry the order id). */
+    public function restaurantIdForOrder(string $orderId): ?string;
+
+    /** A store by id, same shape as storeForWaId(). */
+    public function storeById(string $restaurantId): ?array;
+
+
     /**
      * Orders that still need the kitchen to do something, newest first.
      *

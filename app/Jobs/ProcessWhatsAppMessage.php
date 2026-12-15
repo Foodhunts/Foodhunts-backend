@@ -69,6 +69,21 @@ class ProcessWhatsAppMessage implements ShouldQueue
         $lookUpStore = ! $this->customerFlowInProgress($session) || $this->isExplicitStoreCommand($this->text);
         $store = $lookUpStore ? $stores->storeForWaId($this->waId) : null;
 
+        // A button press names the order it belongs to (`ord:<id>:accept`).
+        // Several kitchens can share one phone number, so the order — not the
+        // number — decides which desk this is. Only a number that may work
+        // that kitchen (its own line or a verified link) can act on it.
+        if ($store !== null && str_starts_with($this->text, 'ord:')) {
+            $orderId = explode(':', $this->text)[1] ?? null;
+            $ownerId = $orderId !== null ? $stores->restaurantIdForOrder($orderId) : null;
+            if ($ownerId !== null) {
+                $owned = $stores->storeById($ownerId);
+                if ($owned !== null && in_array($this->waId, $stores->storeNumbers($ownerId), true)) {
+                    $store = $owned;
+                }
+            }
+        }
+
         if ($store !== null) {
             $live = $stores->liveOrders((string) $store['id']);
             $deskResult = $desk->handle($store, $live, $session, $this->text);
