@@ -25,6 +25,12 @@ class SupabaseStoreGateway implements StoreGateway
     /** @var array<int, array<string,mixed>>|null */
     private ?array $restaurantCache = null;
 
+    /** @var array<string, array<string,mixed>|null> */
+    private array $restaurantByIdCache = [];
+
+    /** Only the order columns the desk and notification copy actually read. */
+    private const ORDER_FIELDS = 'id,status,total_amount,payment_status,payment_method,recipient_name,recipient_phone,delivery_address_id,special_instructions,created_at,metadata,restaurant_id,user_id';
+
     private function base(): string
     {
         return rtrim((string) config('whatsapp.supabase.url'), '/');
@@ -120,6 +126,31 @@ class SupabaseStoreGateway implements StoreGateway
         ]);
 
         return $this->restaurantCache = $rows;
+    }
+
+    /**
+     * One restaurant by id. Avoids reading the full 300-row restaurant list on
+     * every notification sweep just to resolve a name/phone/owner.
+     *
+     * @return array<string,mixed>|null
+     */
+    private function restaurantById(string $restaurantId): ?array
+    {
+        if ($restaurantId === '') {
+            return null;
+        }
+
+        if (array_key_exists($restaurantId, $this->restaurantByIdCache)) {
+            return $this->restaurantByIdCache[$restaurantId];
+        }
+
+        $rows = $this->get('restaurants', [
+            'select' => '*',
+            'id' => 'eq.'.$restaurantId,
+            'limit' => 1,
+        ]);
+
+        return $this->restaurantByIdCache[$restaurantId] = $rows[0] ?? null;
     }
 
     public function storeForWaId(string $waId): ?array
@@ -227,7 +258,7 @@ class SupabaseStoreGateway implements StoreGateway
     public function liveOrders(string $restaurantId): array
     {
         $rows = $this->get('orders', [
-            'select' => '*',
+            'select' => self::ORDER_FIELDS,
             'restaurant_id' => 'eq.'.$restaurantId,
             'status' => 'in.('.implode(',', self::LIVE_STATUSES).')',
             'order' => 'created_at.asc',
@@ -240,7 +271,7 @@ class SupabaseStoreGateway implements StoreGateway
     public function orderFor(string $restaurantId, string $orderId): ?array
     {
         $rows = $this->get('orders', [
-            'select' => '*',
+            'select' => self::ORDER_FIELDS,
             'id' => 'eq.'.$orderId,
             'restaurant_id' => 'eq.'.$restaurantId,
             'limit' => 1,
@@ -386,15 +417,10 @@ class SupabaseStoreGateway implements StoreGateway
 
     private function restaurantField(string $restaurantId, string $field): ?string
     {
-        foreach ($this->restaurants() as $row) {
-            if ((string) $row['id'] === $restaurantId) {
-                $value = $row[$field] ?? null;
+        $row = $this->restaurantById($restaurantId);
+        $value = $row[$field] ?? null;
 
-                return is_string($value) && $value !== '' ? $value : null;
-            }
-        }
-
-        return null;
+        return is_string($value) && $value !== '' ? $value : null;
     }
 
     private function paymentLabel(array $row): string
@@ -548,12 +574,15 @@ class SupabaseStoreGateway implements StoreGateway
         $since = now()->subMinutes((int) config('whatsapp.stores.lookback_minutes', 180));
 
         $rows = $this->get('orders', [
-            'select' => '*',
+            'select' => self::ORDER_FIELDS,
             'status' => 'eq.pending',
             'created_at' => 'gte.'.$since->toIso8601String(),
             // Card orders are only real once paid; cash orders never carry a
             // completed payment, so both belong here.
             'or' => '(payment_status.eq.completed,payment_method.eq.cash)',
+            // Exclude already-notified orders before LIMIT so old stamped rows
+            // cannot fill the first page and starve newer orders.
+            'metadata->whatsapp_store->>sent_at' => 'is.null',
             'order' => 'created_at.asc',
             'limit' => max(1, $limit),
         ]);
@@ -575,13 +604,7 @@ class SupabaseStoreGateway implements StoreGateway
     {
         $numbers = [];
 
-        $restaurant = null;
-        foreach ($this->restaurants() as $row) {
-            if ((string) $row['id'] === $restaurantId) {
-                $restaurant = $row;
-                break;
-            }
-        }
+        $restaurant = $this->restaurantById($restaurantId);
 
         $ownerId = $restaurant['owner_id'] ?? null;
 

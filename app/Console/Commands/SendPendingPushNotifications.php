@@ -15,10 +15,21 @@ class SendPendingPushNotifications extends Command
     public function handle(ExpoPushSender $sender): int
     {
         $limit = (int) $this->option('limit');
+        $claimLeaseCutoff = now()->subMinutes(5);
 
+        // Pending rows that are due, plus rows left in 'sending' by a crashed
+        // worker whose 5-minute claim lease has expired (reclaimed safely below).
         $rows = NotificationOutbox::query()
-            ->where('status', NotificationOutbox::STATUS_PENDING)
-            ->where('available_at', '<=', now())
+            ->where(function ($query) use ($claimLeaseCutoff): void {
+                $query->where(function ($pending): void {
+                    $pending->where('status', NotificationOutbox::STATUS_PENDING)
+                        ->where('available_at', '<=', now());
+                })->orWhere(function ($stale) use ($claimLeaseCutoff): void {
+                    $stale->where('status', NotificationOutbox::STATUS_SENDING)
+                        ->whereNotNull('locked_at')
+                        ->where('locked_at', '<', $claimLeaseCutoff);
+                });
+            })
             ->orderBy('created_at')
             ->limit($limit)
             ->get();
@@ -27,14 +38,22 @@ class SendPendingPushNotifications extends Command
         $failed = 0;
 
         foreach ($rows as $row) {
-            // Atomic single-winner claim: only one worker flips pending → sending.
-            $claimed = NotificationOutbox::query()
-                ->whereKey($row->id)
-                ->where('status', NotificationOutbox::STATUS_PENDING)
-                ->update([
-                    'status' => NotificationOutbox::STATUS_SENDING,
-                    'locked_at' => now(),
-                ]);
+            // Atomic single-winner claim: only one worker flips pending → sending
+            // (or reclaims a specific stale sending row with the exact locked_at).
+            $claim = NotificationOutbox::query()->whereKey($row->id);
+
+            if ($row->status === NotificationOutbox::STATUS_SENDING) {
+                $claim->where('status', NotificationOutbox::STATUS_SENDING)
+                    ->where('locked_at', $row->locked_at);
+            } else {
+                $claim->where('status', NotificationOutbox::STATUS_PENDING)
+                    ->where('available_at', '<=', now());
+            }
+
+            $claimed = $claim->update([
+                'status' => NotificationOutbox::STATUS_SENDING,
+                'locked_at' => now(),
+            ]);
 
             if ($claimed !== 1) {
                 continue;

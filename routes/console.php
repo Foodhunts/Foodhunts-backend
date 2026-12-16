@@ -89,7 +89,7 @@ Artisan::command('foodhunts:backfill-referral-codes', function (): void {
 // behind a slow one.
 Schedule::command('push:send-pending --limit=200')
     ->everyMinute()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);
 
 // Proof that the bot can still send. The 7 Dec outage was a valid token with no
 // asset grant, which every read-only check passed; only a send reveals it.
@@ -104,4 +104,4 @@ Schedule::command('whatsapp:probe')
 // webhook has been configured.
 Schedule::command('whatsapp:notify-stores')
     ->everyMinute()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);
